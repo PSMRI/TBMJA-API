@@ -35,15 +35,14 @@ import org.springframework.data.redis.connection.RedisConnection;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.stereotype.Service;
 
-/**
- * Checks the services this API depends on: db_iemr and Redis.
- * Overall status is UP when all are up, else DOWN.
- */
+import com.iemr.tbmja.dto.health.HealthResponse.ComponentHealth;
+import com.iemr.tbmja.dto.health.HealthResponse;
+
+/** Checks that MySQL (db_iemr) and Redis answer. */
 @Service
 public class HealthService {
 	private static final Logger logger = LoggerFactory.getLogger(HealthService.class);
-	private static final String STATUS = "status";
-	private static final String UP = "UP";
+	public static final String UP = "UP";
 	private static final String DOWN = "DOWN";
 	private static final int DB_TIMEOUT_SECONDS = 3;
 
@@ -55,50 +54,34 @@ public class HealthService {
 		this.redisConnectionFactory = redisConnectionFactory;
 	}
 
-	public Map<String, Object> checkHealth() {
-		Map<String, Object> components = new LinkedHashMap<>();
-		components.put("mysql", checkDatabase(dataSource, "db_iemr"));
+	public HealthResponse checkHealth() {
+		Map<String, ComponentHealth> components = new LinkedHashMap<>();
+		components.put("mysql", checkDatabase());
 		components.put("redis", checkRedis());
-
-		boolean allUp = components.values().stream().allMatch(c -> UP.equals(((Map<?, ?>) c).get(STATUS)));
-
-		Map<String, Object> response = new LinkedHashMap<>();
-		response.put(STATUS, allUp ? UP : DOWN);
-		response.put("timestamp", Instant.now().toString());
-		response.put("components", components);
-		return response;
+		boolean allUp = components.values().stream().allMatch(c -> UP.equals(c.getStatus()));
+		return new HealthResponse(allUp ? UP : DOWN, Instant.now(), components);
 	}
 
-	private Map<String, Object> checkDatabase(DataSource dataSource, String name) {
+	private ComponentHealth checkDatabase() {
 		long start = System.currentTimeMillis();
 		try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
 			statement.setQueryTimeout(DB_TIMEOUT_SECONDS);
 			statement.execute("SELECT 1");
-			return result(UP, start, null);
+			return new ComponentHealth(UP, System.currentTimeMillis() - start, null);
 		} catch (Exception e) {
-			logger.warn("Health check failed for {}: {}", name, e.getMessage());
-			return result(DOWN, start, "Database not reachable");
+			logger.warn("Health check failed for db_iemr: {}", e.getMessage());
+			return new ComponentHealth(DOWN, System.currentTimeMillis() - start, "Database not reachable");
 		}
 	}
 
-	private Map<String, Object> checkRedis() {
+	private ComponentHealth checkRedis() {
 		long start = System.currentTimeMillis();
 		try (RedisConnection connection = redisConnectionFactory.getConnection()) {
 			connection.ping();
-			return result(UP, start, null);
+			return new ComponentHealth(UP, System.currentTimeMillis() - start, null);
 		} catch (Exception e) {
 			logger.warn("Health check failed for Redis: {}", e.getMessage());
-			return result(DOWN, start, "Redis not reachable");
+			return new ComponentHealth(DOWN, System.currentTimeMillis() - start, "Redis not reachable");
 		}
-	}
-
-	private Map<String, Object> result(String status, long start, String error) {
-		Map<String, Object> result = new LinkedHashMap<>();
-		result.put(STATUS, status);
-		result.put("responseTimeMs", System.currentTimeMillis() - start);
-		if (error != null) {
-			result.put("error", error);
-		}
-		return result;
 	}
 }

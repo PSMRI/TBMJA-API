@@ -53,7 +53,8 @@ public class JwtAuthenticationUtil {
 	@Autowired
 	private UserRepo userRepo;
 
-	public boolean validateUserIdAndJwtToken(String jwtToken) throws IEMRException {
+	/** Validates the token and the user, and returns the user ID from the token. */
+	public Integer validateUserIdAndJwtToken(String jwtToken) throws IEMRException {
 		Claims claims = jwtUtil.validateToken(jwtToken);
 		if (claims == null) {
 			throw new IEMRException("Invalid JWT token.");
@@ -69,7 +70,7 @@ public class JwtAuthenticationUtil {
 		if (user == null) {
 			throw new IEMRException("Invalid User ID or user is deactivated, please contact the admin.");
 		}
-		return true;
+		return Integer.valueOf(userId);
 	}
 
 	private User getUserFromCache(String userId) {
