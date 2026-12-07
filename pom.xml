@@ -25,7 +25,6 @@
 		<maven.build.timestamp.format>yyyy-MM-dd HH:mm</maven.build.timestamp.format>
 		<java.version>17</java.version>
 		<!-- Build with -DENV_VAR=<env>; src/main/environment/common_<env>.properties is appended to application.properties -->
-		<ENV_VAR>example</ENV_VAR>
 		<environment>${ENV_VAR}</environment>
 		<target-properties>target/classes/application.properties</target-properties>
 		<source-properties>target/classes/common_${environment}.properties</source-properties>
