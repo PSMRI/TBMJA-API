@@ -54,7 +54,7 @@ class ResultValuesTest {
 	@ParameterizedTest
 	@CsvSource({ "MTB detected, POSITIVE", "Positive, POSITIVE", "TB Positive, POSITIVE", "DR TB, POSITIVE",
 			"MTB not detected, NEGATIVE", "Negative, NEGATIVE", "TB Negative, NEGATIVE",
-			"'mtb  NOT detected', NEGATIVE" })
+			"'mtb  NOT detected', NEGATIVE", "Detected, POSITIVE", "Not Detected, NEGATIVE" })
 	void naatTexts(String text, NaatState expected) {
 		assertEquals(Optional.of(expected), ResultValues.naat(text));
 	}

@@ -55,9 +55,12 @@ public final class ResultValues {
 			"positive", NaatState.POSITIVE,
 			"tbpositive", NaatState.POSITIVE,
 			"drtb", NaatState.POSITIVE,
+			// The Stop TB app's TrueNat result (tb_stoptb_diagnostics.truenat_result).
+			"detected", NaatState.POSITIVE,
 			"mtbnotdetected", NaatState.NEGATIVE,
 			"negative", NaatState.NEGATIVE,
-			"tbnegative", NaatState.NEGATIVE);
+			"tbnegative", NaatState.NEGATIVE,
+			"notdetected", NaatState.NEGATIVE);
 
 	/** Known texts that mean the test gave no usable result yet. */
 	private static final Set<String> XRAY_NO_RESULT = Set.of("cadpending", "error-2");

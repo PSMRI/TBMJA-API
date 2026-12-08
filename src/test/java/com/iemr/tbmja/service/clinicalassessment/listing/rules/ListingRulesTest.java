@@ -76,6 +76,18 @@ class ListingRulesTest {
 	}
 
 	@Test
+	void appAbnormalXrayAndTrueNatNotDetectedIsListed() {
+		assertListed(decide(xray("Abnormal"), naat("Not Detected"), false, false, ADULT, CAMP),
+				ListingReason.ABNORMAL_CXR);
+	}
+
+	@Test
+	void appTrueNatDetectedIsNotListed() {
+		assertNotListed(decide(xray("Abnormal"), naat("Detected"), true, true, ADULT, CAMP),
+				NotListedReason.NAAT_POSITIVE);
+	}
+
+	@Test
 	void s02_positiveXrayAndNaatNotConducted() {
 		assertListed(decide(xray("Positive"), NaatState.NOT_DONE, false, false, ADULT, CAMP),
 				ListingReason.ABNORMAL_CXR);
