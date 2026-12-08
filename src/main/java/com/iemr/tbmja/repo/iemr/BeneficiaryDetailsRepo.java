@@ -418,7 +418,7 @@ public class BeneficiaryDetailsRepo {
 				       t.type_of_tb_case, t.is_referred, t.is_sputum_collected, t.sputum_submitted,
 				       t.sputum_test_result, t.reason_for_refusal_sputum, t.is_chest_xray_done, t.chest_xray_result,
 				       t.reason_for_refusal_xray, t.reason_for_refusal_mtb, t.mdr_rif_result, t.reason_for_refusal_mdrrif,
-				       t.is_liquid_culture_conducted, t.liquid_culture_result, t.is_tb_confirmed, t.is_drtb_confirmed,
+				       t.is_tb_confirmed, t.is_drtb_confirmed,
 				       t.referral_facility, t.nikshay_id, t.followups
 				  FROM tb_suspected t
 				 WHERE (t.benRegID = :benRegID OR t.ben_id = :beneficiaryID) AND t.visitCode = :visitCode
@@ -430,8 +430,7 @@ public class BeneficiaryDetailsRepo {
 				bool(rs, "is_sputum_collected"), text(rs, "sputum_submitted"), text(rs, "sputum_test_result"),
 				text(rs, "reason_for_refusal_sputum"), bool(rs, "is_chest_xray_done"), text(rs, "chest_xray_result"),
 				text(rs, "reason_for_refusal_xray"), text(rs, "reason_for_refusal_mtb"), text(rs, "mdr_rif_result"),
-				text(rs, "reason_for_refusal_mdrrif"), bool(rs, "is_liquid_culture_conducted"),
-				text(rs, "liquid_culture_result"), bool(rs, "is_tb_confirmed"), bool(rs, "is_drtb_confirmed"),
+				text(rs, "reason_for_refusal_mdrrif"), bool(rs, "is_tb_confirmed"), bool(rs, "is_drtb_confirmed"),
 				text(rs, "referral_facility"), text(rs, "nikshay_id"), text(rs, "followups")));
 	}
 
