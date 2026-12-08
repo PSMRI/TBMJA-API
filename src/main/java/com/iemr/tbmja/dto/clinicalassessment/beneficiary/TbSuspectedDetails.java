@@ -72,10 +72,6 @@ public class TbSuspectedDetails {
 
 	private String reasonForRefusalMdrRif;
 
-	private Boolean liquidCultureConducted;
-
-	private String liquidCultureResult;
-
 	private Boolean tbConfirmed;
 
 	private Boolean drtbConfirmed;
