@@ -51,7 +51,11 @@ import com.iemr.tbmja.data.enums.XrayState;
 @Repository
 public class CaseListRepo {
 
-	/** Case, camp, reviewing doctor and the beneficiary's newest identity mapping with details, address, phone. */
+	/**
+	 * Case, camp, reviewing doctor and the beneficiary's newest identity mapping with details, address, phone.
+	 * Details, address and contacts are found by VanSerialNo + VanID first (van-registered beneficiaries),
+	 * else by their own ID; see BeneficiaryDetailsRepo#findProfile.
+	 */
 	private static final String FROM = """
 			  FROM t_clinical_assessment_case c
 			  LEFT JOIN m_van v ON v.VanID = c.VanID
@@ -59,9 +63,21 @@ public class CaseListRepo {
 			  LEFT JOIN db_identity.i_beneficiarymapping m
 			         ON m.BenMapId = (SELECT MAX(m2.BenMapId) FROM db_identity.i_beneficiarymapping m2
 			                           WHERE m2.BenRegId = c.BenRegID AND m2.Deleted = false)
-			  LEFT JOIN db_identity.i_beneficiarydetails d ON d.BeneficiaryDetailsId = m.BenDetailsId
-			  LEFT JOIN db_identity.i_beneficiaryaddress a ON a.BenAddressID = m.BenAddressId
-			  LEFT JOIN db_identity.i_beneficiarycontacts ct ON ct.BenContactsID = m.BenContactsId
+			  LEFT JOIN db_identity.i_beneficiarydetails d
+			         ON d.BeneficiaryDetailsId = COALESCE(
+			              (SELECT x.BeneficiaryDetailsId FROM db_identity.i_beneficiarydetails x
+			                WHERE x.VanSerialNo = m.BenDetailsId AND x.VanID = m.VanID LIMIT 1),
+			              m.BenDetailsId)
+			  LEFT JOIN db_identity.i_beneficiaryaddress a
+			         ON a.BenAddressID = COALESCE(
+			              (SELECT x.BenAddressID FROM db_identity.i_beneficiaryaddress x
+			                WHERE x.VanSerialNo = m.BenAddressId AND x.VanID = m.VanID LIMIT 1),
+			              m.BenAddressId)
+			  LEFT JOIN db_identity.i_beneficiarycontacts ct
+			         ON ct.BenContactsID = COALESCE(
+			              (SELECT x.BenContactsID FROM db_identity.i_beneficiarycontacts x
+			                WHERE x.VanSerialNo = m.BenContactsId AND x.VanID = m.VanID LIMIT 1),
+			              m.BenContactsId)
 			  LEFT JOIN db_identity.m_beneficiaryregidmapping rm ON rm.BenRegId = c.BenRegID
 			""";
 
