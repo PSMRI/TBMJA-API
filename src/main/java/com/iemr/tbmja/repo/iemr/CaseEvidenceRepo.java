@@ -93,13 +93,20 @@ public class CaseEvidenceRepo {
 				""", Map.of("since", Timestamp.valueOf(since), "until", Timestamp.valueOf(until)), Long.class);
 	}
 
-	/** Beneficiaries with a Stop TB screening or app test whose date of birth is in [{@code from}, {@code to}). */
+	/**
+	 * Beneficiaries with a Stop TB screening or app test whose date of birth is in [{@code from}, {@code to}).
+	 * The details row may be linked by its own ID or, for a van-registered beneficiary, by VanSerialNo + VanID;
+	 * both are matched. An extra beneficiary found here is harmless: the job re-reads the date of birth with
+	 * findIdentities before deciding.
+	 */
 	public List<Long> findBornBetween(LocalDate from, LocalDate to) {
 		return jdbc.queryForList("""
 				SELECT DISTINCT m.BenRegId
 				  FROM db_identity.i_beneficiarydetails bd
 				  JOIN db_identity.i_beneficiarymapping m
-				    ON m.BenDetailsId = bd.BeneficiaryDetailsId AND (m.Deleted IS NULL OR m.Deleted = 0)
+				    ON (m.BenDetailsId = bd.BeneficiaryDetailsId
+				        OR (m.BenDetailsId = bd.VanSerialNo AND m.VanID = bd.VanID))
+				   AND (m.Deleted IS NULL OR m.Deleted = 0)
 				 WHERE bd.DOB >= :from AND bd.DOB < :to
 				   AND (EXISTS (SELECT 1 FROM tb_screening s WHERE s.ben_reg_id = m.BenRegId
 				                   AND (s.deleted IS NULL OR s.deleted = 0))
@@ -169,14 +176,21 @@ public class CaseEvidenceRepo {
 						rs.getString("result_summary"), dateTime(rs, "result_at")));
 	}
 
-	/** AMRIT ID and date of birth; the newest beneficiary mapping first when there are several. */
+	/**
+	 * AMRIT ID and date of birth; the newest beneficiary mapping first when there are several. The details
+	 * row is found by VanSerialNo + VanID first (van-registered beneficiaries), else by its own ID.
+	 */
 	public List<IdentityRecord> findIdentities(Collection<Long> benRegIDs) {
 		return jdbc.query("""
 				SELECT rm.BenRegId, rm.BeneficiaryID, bd.DOB
 				  FROM db_identity.m_beneficiaryregidmapping rm
 				  LEFT JOIN db_identity.i_beneficiarymapping m
 				         ON m.BenRegId = rm.BenRegId AND (m.Deleted IS NULL OR m.Deleted = 0)
-				  LEFT JOIN db_identity.i_beneficiarydetails bd ON bd.BeneficiaryDetailsId = m.BenDetailsId
+				  LEFT JOIN db_identity.i_beneficiarydetails bd
+				         ON bd.BeneficiaryDetailsId = COALESCE(
+				              (SELECT x.BeneficiaryDetailsId FROM db_identity.i_beneficiarydetails x
+				                WHERE x.VanSerialNo = m.BenDetailsId AND x.VanID = m.VanID LIMIT 1),
+				              m.BenDetailsId)
 				 WHERE rm.BenRegId IN (:ids)
 				 ORDER BY rm.BenRegId, m.BenMapId DESC
 				""", Map.of("ids", benRegIDs), (rs, i) -> {

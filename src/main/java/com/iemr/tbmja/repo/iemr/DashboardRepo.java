@@ -47,14 +47,26 @@ import com.iemr.tbmja.dto.clinicalassessment.dashboard.VillageResponse;
 @Repository
 public class DashboardRepo {
 
-	/** The case and the beneficiary's newest identity mapping with details and address. */
+	/**
+	 * The case and the beneficiary's newest identity mapping with details and address, found by
+	 * VanSerialNo + VanID first (van-registered beneficiaries), else by their own ID; see
+	 * BeneficiaryDetailsRepo#findProfile.
+	 */
 	private static final String CASE_AND_PERSON = """
 			  FROM t_clinical_assessment_case c
 			  LEFT JOIN db_identity.i_beneficiarymapping m
 			         ON m.BenMapId = (SELECT MAX(m2.BenMapId) FROM db_identity.i_beneficiarymapping m2
 			                           WHERE m2.BenRegId = c.BenRegID AND m2.Deleted = false)
-			  LEFT JOIN db_identity.i_beneficiarydetails d ON d.BeneficiaryDetailsId = m.BenDetailsId
-			  LEFT JOIN db_identity.i_beneficiaryaddress a ON a.BenAddressID = m.BenAddressId
+			  LEFT JOIN db_identity.i_beneficiarydetails d
+			         ON d.BeneficiaryDetailsId = COALESCE(
+			              (SELECT x.BeneficiaryDetailsId FROM db_identity.i_beneficiarydetails x
+			                WHERE x.VanSerialNo = m.BenDetailsId AND x.VanID = m.VanID LIMIT 1),
+			              m.BenDetailsId)
+			  LEFT JOIN db_identity.i_beneficiaryaddress a
+			         ON a.BenAddressID = COALESCE(
+			              (SELECT x.BenAddressID FROM db_identity.i_beneficiaryaddress x
+			                WHERE x.VanSerialNo = m.BenAddressId AND x.VanID = m.VanID LIMIT 1),
+			              m.BenAddressId)
 			""";
 
 	private final NamedParameterJdbcTemplate jdbc;

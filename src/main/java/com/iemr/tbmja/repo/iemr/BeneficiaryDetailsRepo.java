@@ -75,7 +75,13 @@ public class BeneficiaryDetailsRepo {
 		this.jdbc = jdbc;
 	}
 
-	/** Registration details and addresses, through the newest identity mapping of the beneficiary. */
+	/**
+	 * Registration details and addresses, through the newest identity mapping of the beneficiary.
+	 * A beneficiary registered on an MMU van keeps the van's own row numbers in the mapping
+	 * (BenDetailsId, BenAddressId, BenContactsId); on this server those rows carry them as VanSerialNo
+	 * with the same VanID. So each row is looked up by VanSerialNo + VanID first, and by its own ID
+	 * only when there is no such row (beneficiaries registered on this server or in the app).
+	 */
 	public Optional<ProfileDetails> findProfile(Long benRegID) {
 		List<ProfileDetails> rows = jdbc.query("""
 				SELECT rm.BenRegId, rm.BeneficiaryID, d.nikshayId, d.Title, d.FirstName, d.MiddleName, d.LastName,
@@ -92,9 +98,21 @@ public class BeneficiaryDetailsRepo {
 				  LEFT JOIN db_identity.i_beneficiarymapping m
 				         ON m.BenMapId = (SELECT MAX(m2.BenMapId) FROM db_identity.i_beneficiarymapping m2
 				                           WHERE m2.BenRegId = rm.BenRegId AND m2.Deleted = false)
-				  LEFT JOIN db_identity.i_beneficiarydetails d ON d.BeneficiaryDetailsId = m.BenDetailsId
-				  LEFT JOIN db_identity.i_beneficiaryaddress a ON a.BenAddressID = m.BenAddressId
-				  LEFT JOIN db_identity.i_beneficiarycontacts ct ON ct.BenContactsID = m.BenContactsId
+				  LEFT JOIN db_identity.i_beneficiarydetails d
+				         ON d.BeneficiaryDetailsId = COALESCE(
+				              (SELECT x.BeneficiaryDetailsId FROM db_identity.i_beneficiarydetails x
+				                WHERE x.VanSerialNo = m.BenDetailsId AND x.VanID = m.VanID LIMIT 1),
+				              m.BenDetailsId)
+				  LEFT JOIN db_identity.i_beneficiaryaddress a
+				         ON a.BenAddressID = COALESCE(
+				              (SELECT x.BenAddressID FROM db_identity.i_beneficiaryaddress x
+				                WHERE x.VanSerialNo = m.BenAddressId AND x.VanID = m.VanID LIMIT 1),
+				              m.BenAddressId)
+				  LEFT JOIN db_identity.i_beneficiarycontacts ct
+				         ON ct.BenContactsID = COALESCE(
+				              (SELECT x.BenContactsID FROM db_identity.i_beneficiarycontacts x
+				                WHERE x.VanSerialNo = m.BenContactsId AND x.VanID = m.VanID LIMIT 1),
+				              m.BenContactsId)
 				 WHERE rm.BenRegId = :benRegID
 				""", Map.of("benRegID", benRegID), (rs, i) -> {
 			List<String> otherPhones = new ArrayList<>();
