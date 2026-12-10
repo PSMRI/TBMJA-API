@@ -1,0 +1,85 @@
+# STOP-TB programme geography: the states, districts and blocks the dashboard shows.
+# Source: 'States_District_Block_details for StopTB (1).xlsx' (one sheet per state), blocks matched to
+# Nikshay TUs (db_iemr.m_nikshay_tu) by name; spellings checked by hand. A block can map to several TUs
+# (Devadurga = DEODURGA 1 + DEODURGA 2). A row with an empty tu_id has no TU in the Nikshay master and is
+# ignored (Varla, Barwani). PHIs and villages are not listed: every live one under these TUs is shown.
+state_id,state,district_id,district,block,tu_id,tu_name
+4,Jharkhand,108,Dumka,Gopikandar,955,GOPIKANDAR
+4,Jharkhand,108,Dumka,Kathikund,958,Kathikund
+4,Jharkhand,108,Dumka,Masaliya,959,MASALIA
+4,Jharkhand,119,Pakur,Amrapara,1041,Amrapara
+4,Jharkhand,119,Pakur,Littipara,1043,Littipara
+4,Jharkhand,119,Pakur,Maheshpur,1044,Maheshpur
+4,Jharkhand,125,Sahibganj,Borio,1112,Borio
+4,Jharkhand,125,Sahibganj,Pathna,1113,Pathna
+4,Jharkhand,125,Sahibganj,Taljhari,1116,Taljhari
+9,Rajasthan,326,Banswara,Bagidora,2741,Bagidora TB Unit
+9,Rajasthan,326,Banswara,Ghatol,2745,Ghatol TB Unit
+9,Rajasthan,326,Banswara,Kushalgarh,2746,Kushalgarh TB Unit
+9,Rajasthan,340,Dungarpur,Dungarpur,2870,Dungarpur
+9,Rajasthan,340,Dungarpur,Sagwara,2871,Sagwada
+9,Rajasthan,340,Dungarpur,Simalwara,2872,Simalwada
+9,Rajasthan,357,Pratapgarh,Arnod,3040,ARNOD TU
+9,Rajasthan,357,Pratapgarh,Dhariawad,3044,DHARIYAWAD TU
+9,Rajasthan,357,Pratapgarh,Peepalkhoont,3045,PIPALKHUNT TU
+8,Odisha,312,Koraput,Borigumma,2578,Boriguma
+8,Odisha,312,Koraput,Kotpad,2582,Kotpad
+8,Odisha,312,Koraput,Lamtaput,2584,Lamtaput
+8,Odisha,313,Malkangiri,Chitrakonda,4097,Chitrakonda
+8,Odisha,313,Malkangiri,Khairput,2591,Khairput
+8,Odisha,313,Malkangiri,Mathili(1h),2595,Mathili
+8,Odisha,315,Nabarangapur,Dabugam,2624,Dabugam
+8,Odisha,315,Nabarangapur,Raighar,4096,Raighar
+8,Odisha,315,Nabarangapur,Tentulikhunti,2631,Tentulikhunti
+1,Andhra Pradesh,1,Alluri Sitharama Raju,Araku Valley,3,Arakuvally
+1,Andhra Pradesh,1,Alluri Sitharama Raju,Hukumpeth,6,Hukumpeta
+1,Andhra Pradesh,1,Alluri Sitharama Raju,Munchingput,9,Munchingput
+1,Andhra Pradesh,18,Parvathipuram Manyam,Bhadragiri,227,Bhadragiri
+1,Andhra Pradesh,18,Parvathipuram Manyam,Chinamerangi,228,Chinamerangi
+1,Andhra Pradesh,18,Parvathipuram Manyam,Kurupam,229,Kurupam
+5,Karnataka,134,Bidar,Aurad,1224,Aurad-TU
+5,Karnataka,134,Bidar,Basavakalyan,1225,Basavakalyan-TU
+5,Karnataka,134,Bidar,Bhalki,1226,Bhalki-TU
+5,Karnataka,151,Raichur,Devadurga,1352,DEODURGA 1
+5,Karnataka,151,Raichur,Devadurga,1353,DEODURGA 2
+5,Karnataka,151,Raichur,Lingsugur,1354,Lingasugur
+5,Karnataka,151,Raichur,Manvi,1355,Manvi
+6,Madhya Pradesh,165,Barwani,Niwali,1459,NIWALI
+6,Madhya Pradesh,165,Barwani,Pati,1461,Pati
+6,Madhya Pradesh,165,Barwani,Varla,,
+6,Madhya Pradesh,175,Dhar,Dahi,1540,DAHI
+6,Madhya Pradesh,175,Dhar,Gandhwani,1543,GANDWANI
+6,Madhya Pradesh,175,Dhar,Kukshi,1544,Kukshi
+6,Madhya Pradesh,186,Khargone,Bhagwanpura,1637,BHAGWANPURA
+6,Madhya Pradesh,186,Khargone,Jhiranya,1640,JHIRANYA
+6,Madhya Pradesh,186,Khargone,Segaon,1645,SEGAON
+2,Chhattisgarh,32,Bastar,Bakawand,395,Bakawand
+2,Chhattisgarh,32,Bastar,Bastar,396,Bastar
+2,Chhattisgarh,32,Bastar,Lohandiguda,399,Lohandiguda
+2,Chhattisgarh,36,Dantewada,Geedam,422,Geedam
+2,Chhattisgarh,36,Dantewada,Katekalyan,423,Katekalyan
+2,Chhattisgarh,36,Dantewada,Kuakonda,424,Kuakonda
+2,Chhattisgarh,60,Sukma,Chhindgarh,4113,Chhindgarh
+2,Chhattisgarh,60,Sukma,Konta,4112,Konta
+2,Chhattisgarh,60,Sukma,Sukma,556,SUKMA
+7,Maharashtra,226,Dhule,Sakri,1945,Sakri
+7,Maharashtra,226,Dhule,Shirpur,1947,Shirpur
+7,Maharashtra,268,Nandurbar,Akkalkuva,2148,Akkalkuwa
+7,Maharashtra,268,Nandurbar,Dhadgaon,2149,Dhadgaon
+7,Maharashtra,269,Nashik,Peth,2171,Peth
+7,Maharashtra,269,Nashik,Surguna,2175,Surgana
+3,Gujarat,88,Navsari,Bansda,786,Vansda
+3,Gujarat,88,Navsari,Chikhli,781,Chikhli
+3,Gujarat,88,Navsari,Gandevi,782,Gandevi
+3,Gujarat,98,The Dangs,Ahwa,882,Ahwa
+3,Gujarat,98,The Dangs,Subir,883,Subir
+3,Gujarat,98,The Dangs,Wanghai,884,Waghai
+3,Gujarat,101,Valsad,Dharampur,902,Dharampur
+3,Gujarat,101,Valsad,Kaprada,903,Kaprada
+3,Gujarat,101,Valsad,Umbergaon,4101,Umbergaon
+10,Telangana,366,Adilabad,Indravelly,4100,Inderavelly
+10,Telangana,366,Adilabad,Narnoor,3115,Narnoor
+10,Telangana,366,Adilabad,Utnoor,3116,Utnoor
+10,Telangana,367,Bhadradri Kothagudem,Aswaraopeta,4098,Aswaraopeta
+10,Telangana,367,Bhadradri Kothagudem,Cherla,3119,Cherla
+10,Telangana,367,Bhadradri Kothagudem,Dammapeta,3120,DHAMMAPETA

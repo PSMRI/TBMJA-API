@@ -1,0 +1,453 @@
+package com.iemr.tbmja.reporting;
+
+import com.iemr.tbmja.config.AppProperties;
+import com.iemr.tbmja.config.database.MysqlUpEvent;
+import com.iemr.tbmja.support.Log;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.context.event.EventListener;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+import javax.sql.DataSource;
+import java.net.InetAddress;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Rebuilds db_reporting from db_iemr / db_identity: every night at 2 AM India time ({@link #CRON}, {@link #ZONE}),
+ * and once at startup when no run has succeeded yet.
+ * The nightly run first re-reads the programme geography file ({@link com.iemr.tbmja.service.ProgramGeography#reload()}),
+ * so the build and the dashboard both use the current file.
+ *
+ * <p>All statements run on one connection that holds the MySQL lock {@value #LOCK}, so with several
+ * app instances only one builds. The tables are filled as {@code _new} copies and swapped in with one
+ * RENAME TABLE; on failure the copies are dropped and the dashboard keeps the previous night's data.
+ * Each run is a row in tbmja_etl_run_log. The build runs on its own thread, not the shared scheduler thread.</p>
+ */
+@Component
+public class ReportingEtlJob {
+
+    static final String LOCK = "tbmja.db_reporting.etl";
+
+    /** When the nightly run starts (Spring cron: second minute hour day month weekday): 2 AM every day. */
+    static final String CRON = "0 0 2 * * *";
+    static final String ZONE = "Asia/Kolkata";
+
+    private final DataSource dataSource;
+    private final AppProperties props;
+    private final Reporting reporting;
+    private final ObjectMapper json;
+    private final com.iemr.tbmja.service.ProgramGeography program;
+    private final com.iemr.tbmja.service.SyncService sync;
+    private final AtomicBoolean running = new AtomicBoolean(false);
+    private com.iemr.tbmja.support.DashCache cache;
+
+    /** The dashboard cache, emptied after each successful run (absent in tests). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setCache(com.iemr.tbmja.support.DashCache cache) {
+        this.cache = cache;
+    }
+
+    public ReportingEtlJob(DataSource dataSource, AppProperties props,
+                           Reporting reporting, ObjectMapper json, com.iemr.tbmja.service.ProgramGeography program,
+                           com.iemr.tbmja.service.SyncService sync) {
+        this.sync = sync;
+        this.dataSource = dataSource;
+        this.props = props;
+        this.reporting = reporting;
+        this.json = json;
+        this.program = program;
+    }
+
+    @Scheduled(cron = CRON, zone = ZONE)
+    public void nightly() {
+        // Every instance re-reads the file (its dropdowns and cards use it), not only the one that builds
+        program.reload();
+        start("nightly");
+    }
+
+    @EventListener(MysqlUpEvent.class)
+    public void onMysqlUp() {
+        start("startup");
+    }
+
+    /** Starts a run on its own thread unless one is already running here. */
+    void start(String trigger) {
+        if (!running.compareAndSet(false, true)) return;
+        Thread t = new Thread(() -> {
+            try {
+                run(trigger);
+            } catch (RuntimeException err) {
+                Log.error("reporting.etl_crash", Log.err(err));
+            } finally {
+                running.set(false);
+            }
+        }, "reporting-etl");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    void run(String trigger) {
+        String R = props.getReporting().getSchema();
+        String I = props.getMysql().getIemr();
+        String D = props.getMysql().getIdentity();
+        try (Connection c = dataSource.getConnection()) {
+            c.setAutoCommit(true);
+            // JDBC setter, so the pool restores the isolation level when the connection goes back
+            int isolation = c.getTransactionIsolation();
+            c.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+            String sqlMode = string(c, "SELECT @@SESSION.sql_mode");
+            try {
+                runLocked(c, I, D, R, trigger);
+            } finally {
+                try (PreparedStatement ps = c.prepareStatement("SET SESSION sql_mode = ?")) {
+                    ps.setString(1, sqlMode == null ? "" : sqlMode);
+                    ps.execute();
+                }
+                c.setTransactionIsolation(isolation);
+            }
+        } catch (SQLException err) {
+            Log.error("reporting.etl_failed", Log.err(err, Map.of("trigger", trigger)));
+        }
+    }
+
+    private void runLocked(Connection c, String I, String D, String R, String trigger) throws SQLException {
+        if (!lock(c)) {
+            Log.info("reporting.etl_skipped", Map.of("trigger", trigger, "reason", "another instance is building"));
+            return;
+        }
+        try {
+            String skip = skipReason(c, R, trigger);
+            if (skip != null) {
+                Log.info("reporting.etl_skipped", Map.of("trigger", trigger, "reason", skip));
+                return;
+            }
+            build(c, I, D, R, trigger);
+        } finally {
+            unlock(c);
+        }
+    }
+
+    /** Null to go ahead; else why this run is not needed. */
+    private String skipReason(Connection c, String R, String trigger) throws SQLException {
+        if ("startup".equals(trigger)) {
+            Long n = scalar(c, "SELECT COUNT(*) FROM " + R + ".tbmja_etl_run_log WHERE status = 'SUCCESS'");
+            return n != null && n > 0 ? "a run has already succeeded" : null;
+        }
+        Long recent = scalar(c, "SELECT COUNT(*) FROM " + R + ".tbmja_etl_run_log WHERE status = 'SUCCESS'"
+                + " AND finished_at > NOW() - INTERVAL " + Math.max(0, props.getReporting().getMinGapMinutes()) + " MINUTE");
+        return recent != null && recent > 0 ? "another instance finished a run recently" : null;
+    }
+
+    private void build(Connection c, String I, String D, String R, String trigger) throws SQLException {
+        long t0 = System.currentTimeMillis();
+        // Lenient conversions (zero dates, text ids) as the live queries compare them; restored in run()
+        exec(c, "SET SESSION sql_mode = ''");
+        requireMigratedTables(c, R);
+        String startedAt = string(c, "SELECT DATE_FORMAT(NOW(3), '%Y-%m-%d %H:%i:%s.%f')");
+        long runId = insertRun(c, R, trigger, startedAt);
+        Log.info("reporting.etl_start", Map.of("trigger", trigger, "run", runId));
+        Map<String, Object> counts = new LinkedHashMap<>();
+        String step = "prepare";
+        try {
+            for (String sql : ReportingEtlSql.prepare(R)) exec(c, sql);
+            // copies of the source tables the APIs read (profile, names, masters, admin): first, as they are plain copies
+            List<ReportingEtlSql.Step> steps = new ArrayList<>();
+            // a master whose source is unchanged since its last copy keeps its live copy: no _new copy, no swap
+            java.util.Set<String> unchanged = new java.util.HashSet<>();
+            Map<String, String> changed = new LinkedHashMap<>();
+            Map<String, String> known = fingerprints(c, R);
+            for (ReportingEtlSql.Mirror m : ReportingEtlSql.MIRRORS) {
+                String schema = m.identity() ? D : I;
+                String src = schema + "." + m.table();
+                List<String> cols = columns(c, schema, m.table());
+                if (cols.isEmpty()) throw new SQLException("source table missing: " + src);
+                String fp = fingerprint(c, schema, m, cols);
+                if (fp.equals(known.get(m.name())) && tableExists(c, R, m.name())) {
+                    unchanged.add(m.name());
+                    exec(c, "DROP TABLE IF EXISTS " + R + "." + m.name() + "_new");
+                    continue;
+                }
+                changed.put(m.name(), fp);
+                List<String> drop = m.drop().stream().filter(cols::contains).toList();
+                for (String sql : ReportingEtlSql.mirrorPrepare(R, m, src, drop)) exec(c, sql);
+                steps.addAll(ReportingEtlSql.mirrorSteps(R, m, src, cols.stream().filter(x -> !drop.contains(x)).toList()));
+            }
+            steps.addAll(ReportingEtlSql.build(I, D, R, program));
+            // the profile's denormalised tables: after the build (members read tbmja_fact_ben_map_new)
+            for (ReportingProfileSql.Derived d : ReportingProfileSql.tables(I, D, R)) {
+                for (String sql : ReportingProfileSql.prepare(R, d)) exec(c, sql);
+                // the profile's sections fill a row in turns: a section an id has no row for must stay NULL, not
+                // the source column's default (CREATE ... AS SELECT copies defaults such as id 0)
+                if (d.name().equals("tbmja_fact_ben_profile")) {
+                    String alter = nullableNoDefaults(c, R, d.name() + "_new", "id_key");
+                    if (alter != null) exec(c, alter);
+                }
+                steps.addAll(d.fill());
+            }
+            steps.addAll(ReportingEtlSql.vanSync(R, syncTables()));
+            for (ReportingEtlSql.Step s : steps) {
+                step = s.name();
+                long st = System.currentTimeMillis();
+                int rows = exec(c, s.sql());
+                long ms = System.currentTimeMillis() - st;
+                counts.put(s.name(), rows);
+                Log.info("reporting.etl_step", Map.of("run", runId, "step", s.name(), "rows", rows, "ms", ms));
+            }
+            step = "swap";
+            exec(c, ReportingEtlSql.swap(R, unchanged));
+            for (Map.Entry<String, String> e : changed.entrySet()) saveFingerprint(c, R, e.getKey(), e.getValue());
+            Log.info("reporting.etl_masters", Map.of("run", runId, "copied", changed.size(), "unchanged", unchanged.size()));
+            step = "cleanup";
+            for (String sql : ReportingEtlSql.cleanup(R)) exec(c, sql);
+            // source copies no longer read (replaced by denormalised tables): dropped
+            for (String t : retiredCopies(c, R)) exec(c, "DROP TABLE IF EXISTS " + R + ".`" + t + "`");
+            long ms = System.currentTimeMillis() - t0;
+            finishRun(c, R, runId, "SUCCESS", ms, counts, null);
+            reporting.markSuccess(startedAt.substring(0, 19));
+            // cached answers were computed from the old tables: drop them, the next request reads the new ones
+            long evicted = cache == null ? 0 : cache.evictAll();
+            Log.info("reporting.etl_done", Map.of("run", runId, "ms", ms, "cacheEvicted", evicted));
+        } catch (SQLException | RuntimeException err) {
+            long ms = System.currentTimeMillis() - t0;
+            Log.error("reporting.etl_failed", Log.err(err, Map.of("run", runId, "step", step)));
+            for (String sql : ReportingEtlSql.abandon(R)) {
+                try {
+                    exec(c, sql);
+                } catch (SQLException ignored) {
+                    // best effort; the next run drops the copies first anyway
+                }
+            }
+            try {
+                finishRun(c, R, runId, "FAILED", ms, counts, step + ": " + err.getMessage());
+            } catch (SQLException logErr) {
+                Log.error("reporting.etl_log_failed", Log.err(logErr));
+            }
+            reporting.invalidate();
+        }
+    }
+
+    // ---------------------------------------------------------------- JDBC helpers (one connection, no timeout)
+
+    private static boolean lock(Connection c) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT GET_LOCK(?, 0)")) {
+            ps.setString(1, LOCK);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && rs.getInt(1) == 1;
+            }
+        }
+    }
+
+    private static void unlock(Connection c) {
+        try (PreparedStatement ps = c.prepareStatement("SELECT RELEASE_LOCK(?)")) {
+            ps.setString(1, LOCK);
+            ps.executeQuery().close();
+        } catch (SQLException err) {
+            Log.warn("reporting.etl_unlock_failed", Log.err(err));
+        }
+    }
+
+    private static int exec(Connection c, String sql) throws SQLException {
+        try (Statement st = c.createStatement()) {
+            st.setQueryTimeout(0);
+            st.execute(sql);
+            int n = st.getUpdateCount();
+            return Math.max(n, 0);
+        }
+    }
+
+    /** The uploaded tables SyncService reads (m_synctabledetail with van and sync-date columns). */
+    private List<ReportingEtlSql.SyncTable> syncTables() {
+        List<ReportingEtlSql.SyncTable> out = new ArrayList<>();
+        if (sync == null) return out;
+        for (com.iemr.tbmja.service.SyncService.Source t : sync.sources()) {
+            out.add(new ReportingEtlSql.SyncTable(t.schema(), t.table(), t.van(), t.synced(), t.syncedSnake()));
+        }
+        return out;
+    }
+
+    /** A table's columns in their order, empty when it does not exist. */
+    private static List<String> columns(Connection c, String schema, String table) throws SQLException {
+        List<String> out = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement("SELECT column_name FROM information_schema.columns"
+                + " WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position")) {
+            ps.setString(1, schema);
+            ps.setString(2, table);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) out.add(rs.getString(1));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * ALTER making every column of {@code table} but {@code keep} nullable with no default (same type and
+     * collation); null when none needs it.
+     */
+    static String nullableNoDefaults(Connection c, String schema, String table, String keep) throws SQLException {
+        List<String> parts = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement("SELECT column_name, column_type, is_nullable, column_default,"
+                + " character_set_name, collation_name, extra FROM information_schema.columns"
+                + " WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position")) {
+            ps.setString(1, schema);
+            ps.setString(2, table);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String col = rs.getString(1);
+                    if (col.equals(keep)) continue;
+                    boolean extra = rs.getString(7) != null && !rs.getString(7).isBlank();
+                    if ("YES".equals(rs.getString(3)) && rs.getString(4) == null && !extra) continue;
+                    String cs = rs.getString(5) == null ? "" : " CHARACTER SET " + rs.getString(5) + " COLLATE " + rs.getString(6);
+                    parts.add("MODIFY `" + col + "` " + rs.getString(2) + cs + " NULL DEFAULT NULL");
+                }
+            }
+        }
+        return parts.isEmpty() ? null : "ALTER TABLE " + schema + ".`" + table + "` " + String.join(", ", parts);
+    }
+
+    /** Fingerprints of the master copies at their last copy (tbmja_etl_table_state). */
+    private static Map<String, String> fingerprints(Connection c, String R) throws SQLException {
+        Map<String, String> out = new HashMap<>();
+        try (PreparedStatement ps = c.prepareStatement("SELECT table_name, fingerprint FROM " + R + ".tbmja_etl_table_state");
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) out.put(rs.getString(1), rs.getString(2));
+        }
+        return out;
+    }
+
+    /**
+     * A source table's content and the copy's definition: CHECKSUM TABLE (every row and column) plus the
+     * copied columns, dropped columns and keys, so a changed row or a changed copy rule copies it again.
+     */
+    static String fingerprint(Connection c, String schema, ReportingEtlSql.Mirror m, List<String> cols) throws SQLException {
+        String sum = null;
+        try (Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("CHECKSUM TABLE `" + schema + "`.`" + m.table() + "`")) {
+            if (rs.next()) sum = rs.getString(2);
+        }
+        String def = String.join(",", cols) + "|" + String.join(",", m.drop()) + "|" + String.join(",", m.keys());
+        return (sum == null ? "none" : sum) + ":" + Integer.toHexString(def.hashCode());
+    }
+
+    private static void saveFingerprint(Connection c, String R, String table, String fp) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO " + R + ".tbmja_etl_table_state (table_name, fingerprint, copied_at)"
+                + " VALUES (?, ?, NOW()) ON DUPLICATE KEY UPDATE fingerprint = VALUES(fingerprint), copied_at = NOW()")) {
+            ps.setString(1, table);
+            ps.setString(2, fp);
+            ps.executeUpdate();
+        }
+    }
+
+    private static boolean tableExists(Connection c, String schema, String table) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT COUNT(*) FROM information_schema.tables"
+                + " WHERE table_schema = ? AND table_name = ?")) {
+            ps.setString(1, schema);
+            ps.setString(2, table);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && rs.getLong(1) > 0;
+            }
+        }
+    }
+
+    /** tbmja_src_ tables in db_reporting that are no longer copied (not in ReportingEtlSql.MIRRORS). */
+    private static List<String> retiredCopies(Connection c, String R) throws SQLException {
+        java.util.Set<String> live = new java.util.HashSet<>();
+        for (ReportingEtlSql.Mirror m : ReportingEtlSql.MIRRORS) live.add(m.name());
+        List<String> out = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement("SELECT table_name FROM information_schema.tables"
+                + " WHERE table_schema = ? AND table_name LIKE 'tbmja\\_src\\_%'")) {
+            ps.setString(1, R);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String t = rs.getString(1);
+                    String base = t.replaceAll("_(new|old)$", "");
+                    if (!live.contains(base)) out.add(t);
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Fails the run, before it logs or changes anything, when db_reporting lacks a table the job needs: the
+     * tables come from AMRIT-DB's dbreporting migrations, not from this application.
+     */
+    private static void requireMigratedTables(Connection c, String R) throws SQLException {
+        java.util.Set<String> have = new java.util.HashSet<>();
+        try (PreparedStatement ps = c.prepareStatement("SELECT table_name FROM information_schema.tables WHERE table_schema = ?")) {
+            ps.setString(1, R);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) have.add(rs.getString(1).toLowerCase(java.util.Locale.ROOT));
+            }
+        }
+        List<String> missing = ReportingEtlSql.migrated().stream().filter(t -> !have.contains(t)).toList();
+        if (!missing.isEmpty()) {
+            throw new IllegalStateException(R + " is missing " + missing + ": apply the AMRIT-DB dbreporting migrations"
+                    + " (V5__TBMJA_Dashboard_Reporting_Tables.sql) first");
+        }
+    }
+
+    private static Long scalar(Connection c, String sql) throws SQLException {
+        try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(sql)) {
+            return rs.next() ? rs.getLong(1) : null;
+        }
+    }
+
+    private static String string(Connection c, String sql) throws SQLException {
+        try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(sql)) {
+            return rs.next() ? rs.getString(1) : null;
+        }
+    }
+
+    private static long insertRun(Connection c, String R, String trigger, String startedAt) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "INSERT INTO " + R + ".tbmja_etl_run_log (trigger_type, status, host, started_at) VALUES (?, 'RUNNING', ?, ?)",
+                Statement.RETURN_GENERATED_KEYS)) {
+            ps.setString(1, trigger);
+            ps.setString(2, host());
+            ps.setString(3, startedAt);
+            ps.executeUpdate();
+            try (ResultSet rs = ps.getGeneratedKeys()) {
+                return rs.next() ? rs.getLong(1) : 0L;
+            }
+        }
+    }
+
+    private void finishRun(Connection c, String R, long runId, String status, long ms,
+                           Map<String, Object> counts, String error) throws SQLException {
+        String countsJson;
+        try {
+            countsJson = json.writeValueAsString(counts);
+        } catch (Exception e) {
+            countsJson = String.valueOf(counts);
+        }
+        try (PreparedStatement ps = c.prepareStatement(
+                "UPDATE " + R + ".tbmja_etl_run_log SET status = ?, finished_at = NOW(3), duration_ms = ?, row_counts = ?, error = ?"
+                        + " WHERE id = ?")) {
+            ps.setString(1, status);
+            ps.setLong(2, ms);
+            ps.setString(3, countsJson);
+            ps.setString(4, error == null ? null : Log.clip(error, 4000));
+            ps.setLong(5, runId);
+            ps.executeUpdate();
+        }
+    }
+
+    private static String host() {
+        try {
+            return InetAddress.getLocalHost().getHostName();
+        } catch (Exception e) {
+            return "unknown";
+        }
+    }
+
+}

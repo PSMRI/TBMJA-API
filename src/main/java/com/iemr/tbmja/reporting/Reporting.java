@@ -1,0 +1,241 @@
+package com.iemr.tbmja.reporting;
+
+import com.iemr.tbmja.config.AppProperties;
+import com.iemr.tbmja.dto.Filters;
+import com.iemr.tbmja.repository.NativeQueryRepository;
+import com.iemr.tbmja.service.GeoService;
+import com.iemr.tbmja.support.Log;
+import com.iemr.tbmja.support.Num;
+import org.springframework.stereotype.Component;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
+
+/**
+ * Read side of db_reporting (tables from AMRIT-DB's dbreporting migrations, filled nightly by {@link ReportingEtlJob}).
+ *
+ * <p>A service asks {@link #attempt} for its count: the APIs always read db_reporting, and answer 503
+ * reporting-not-ready until its first run has succeeded. Only a hand-built instance ({@link #off}, tests)
+ * returns null, so the service runs its live query. {@link #mapWhere} turns the dashboard
+ * filters into conditions on {@code tbmja_fact_ben_map} that match {@code GeoService.permFilterSql} on the
+ * live tables.</p>
+ */
+@Component
+public class Reporting {
+
+    private static final long STATUS_TTL_MS = 60_000;
+
+    private final NativeQueryRepository db;
+    private final AppProperties.Reporting cfg;
+
+    /** started_at of the last successful run ("yyyy-MM-dd HH:mm:ss"), null when none. */
+    private volatile String asOf;
+    private volatile Map<String, Object> lastRun = Map.of();
+    private volatile long checkedAt = 0;
+    private volatile long warnAt = 0;
+
+    public Reporting(NativeQueryRepository db, AppProperties props) {
+        this.db = db;
+        this.cfg = props.getReporting();
+    }
+
+    /** A switched-off instance, for code and tests that build services by hand. */
+    public static Reporting off() {
+        return new Reporting(null, new AppProperties());
+    }
+
+    /** Always true in the app; false only for {@link #off}. */
+    public boolean enabled() {
+        return db != null;
+    }
+
+    /** Fully qualified table name, e.g. db_reporting.tbmja_fact_ben_map. */
+    public String table(String name) {
+        return cfg.getSchema() + "." + name;
+    }
+
+    public String schema() {
+        return cfg.getSchema();
+    }
+
+    /** True when the counts may be read from db_reporting. */
+    public boolean ready() {
+        if (!enabled()) return false;
+        refreshIfStale();
+        return asOf != null;
+    }
+
+    /** When the db_reporting data was taken, or null when it is not in use. */
+    public String asOf() {
+        return ready() ? asOf : null;
+    }
+
+    /**
+     * Runs {@code fast} against db_reporting when it is ready. Returns null (caller runs the live query)
+     * when it is not ready or the query fails; a failure is logged as reporting.fallback.
+     */
+    public <T> T attempt(String where, Supplier<T> fast) {
+        // a hand-built service (Reporting.off()): the caller reads the source tables
+        if (!enabled()) return null;
+        // no live fallback: the APIs read only db_reporting. Before its first run there is nothing to show.
+        if (!ready()) throw new com.iemr.tbmja.web.PageSupport.ApiError(503, "reporting-not-ready");
+        try {
+            return fast.get();
+        } catch (RuntimeException err) {
+            Map<String, Object> f = new LinkedHashMap<>(Log.err(err));
+            f.put("where", where);
+            Log.warn("reporting.failed", f);
+            throw err;
+        }
+    }
+
+    /**
+     * The db_iemr (identity false) or db_identity tables copied nightly to db_reporting as tbmja_src_<table>
+     * (ReportingEtlSql.MIRRORS): the only source tables an API may name.
+     */
+    public static java.util.Set<String> mirrored(boolean identity) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (ReportingEtlSql.Mirror m : ReportingEtlSql.MIRRORS) if (m.identity() == identity) out.add(m.table());
+        return out;
+    }
+
+    /** Called by the job after a successful swap. */
+    void markSuccess(String startedAt) {
+        this.asOf = startedAt;
+        this.checkedAt = System.currentTimeMillis();
+    }
+
+    /** Forces the next {@link #ready} to re-read tbmja_etl_run_log. */
+    void invalidate() {
+        this.checkedAt = 0;
+    }
+
+    private synchronized void refreshIfStale() {
+        long now = System.currentTimeMillis();
+        if (now - checkedAt < STATUS_TTL_MS) return;
+        checkedAt = now;
+        try {
+            Map<String, Object> ok = db.first(
+                    "SELECT DATE_FORMAT(MAX(started_at), '%Y-%m-%d %H:%i:%s') asOf FROM " + table("tbmja_etl_run_log")
+                            + " WHERE status = 'SUCCESS'", Map.of());
+            Object v = ok.get("asOf");
+            asOf = v == null ? null : String.valueOf(v);
+            Map<String, Object> last = db.first(
+                    "SELECT id, trigger_type triggerType, status, host,"
+                            + " DATE_FORMAT(started_at, '%Y-%m-%d %H:%i:%s') startedAt,"
+                            + " DATE_FORMAT(finished_at, '%Y-%m-%d %H:%i:%s') finishedAt,"
+                            + " duration_ms durationMs, error"
+                            + " FROM " + table("tbmja_etl_run_log") + " ORDER BY id DESC LIMIT 1", Map.of());
+            lastRun = last;
+        } catch (RuntimeException err) {
+            asOf = null;
+            lastRun = Map.of();
+            if (now - warnAt > 10 * 60_000) {
+                warnAt = now;
+                Log.warn("reporting.status_unavailable", Log.err(err));
+            }
+        }
+    }
+
+    /** For /api/health. */
+    public Map<String, Object> snapshot() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("enabled", enabled());
+        boolean ready = ready();
+        m.put("ready", ready);
+        m.put("dataAsOf", ready ? asOf : null);
+        m.put("schedule", ReportingEtlJob.CRON + " " + ReportingEtlJob.ZONE);
+        m.put("lastRun", enabled() ? lastRun : null);
+        return m;
+    }
+
+    // ---------------------------------------------------------------- filters
+
+    /**
+     * Conditions on tbmja_fact_ben_map alias {@code m}, starting with AND: the same rows
+     * {@code GeoService.permFilterSql(F, "ad")} keeps on the live mapping + address join (not Assam,
+     * village / PHI / TU / district / state or the role's states, camp team, camp windows). Adds the
+     * filter params ({@code GeoService.filterParams}) to {@code params}. No date condition.
+     */
+    public String mapWhere(Filters F, String m, Map<String, Object> params) {
+        params.putAll(GeoService.filterParams(F));
+        if (F.denyGeo) return "AND 1 = 0";
+        List<String> parts = new ArrayList<>();
+        parts.add(m + ".is_assam = 0");
+        String place = placeCond(F, m, params);
+        if (place != null) parts.add(place);
+        if (F.hasTeamLimit()) parts.add(ownerExists(m, GeoService.teamSql("o.van_id", F)));
+        if (F.campWindows != null) {
+            parts.add(F.campWindows.isEmpty() ? "1 = 0" : ownerExists(m, GeoService.campSql("o.van_id", "o.created_date", F)));
+        }
+        return "AND " + String.join(" AND ", parts);
+    }
+
+    /**
+     * {@link #mapWhere} on a pre-computed table (tbmja_agg_reg_day, tbmja_agg_screen_day; alias a): area by its
+     * id columns, team by its van set. Those tables hold no Assam rows. Null when the filters need the
+     * per-person tables: a camp-window limit.
+     */
+    public String aggWhere(Filters F, String a, Map<String, Object> params) {
+        if (F.campWindows != null) return null;
+        params.putAll(GeoService.filterParams(F));
+        if (F.denyGeo) return "AND 1 = 0";
+        List<String> parts = new ArrayList<>();
+        String place = placeCond(F, a, params);
+        if (place != null) parts.add(place);
+        if (F.hasTeamLimit()) {
+            parts.add("EXISTS (SELECT 1 FROM " + table("tbmja_dim_vanset") + " vs WHERE vs.vanset_id = " + a + ".vanset_id "
+                    + GeoService.teamSql("vs.van_id", F) + ")");
+        }
+        return parts.isEmpty() ? "" : "AND " + String.join(" AND ", parts);
+    }
+
+    /**
+     * Age band of a birth date on a day, the screened matrix's buckets: 0 under 1, 1 1-5, 2 6-15, 3 16-30,
+     * 4 31-60, 5 over 60, 9 no birth date (the analysis' 0-15 is bands 0 to 2).
+     */
+    /**
+     * True (1) when an X-ray result is abnormal: suggestive or not suggestive of TB, as TbScreeningService.cxrClass
+     * reads it ("TB Presumptive", "Positive", "Abnormal", "Abnormal but not TB Presumptive"); not normal / invalid.
+     */
+    public static String abnormalCxr(String col) {
+        String l = "LOWER(TRIM(" + col + "))";
+        return "(" + l + " NOT LIKE '%invalid%' AND (" + l + " LIKE 'abnormal%' OR " + l + " LIKE '%presumptive%' OR "
+                + l + " LIKE '%non-tb%' OR " + l + " LIKE '%suggest%' OR " + l + " = 'positive'))";
+    }
+
+    public static String ageBand(String dob, String at) {
+        String age = "TIMESTAMPDIFF(YEAR, " + dob + ", " + at + ")";
+        return "CASE WHEN " + dob + " IS NULL THEN 9 WHEN " + age + " < 1 THEN 0 WHEN " + age + " <= 5 THEN 1 WHEN "
+                + age + " <= 15 THEN 2 WHEN " + age + " <= 30 THEN 3 WHEN " + age + " <= 60 THEN 4 ELSE 5 END";
+    }
+
+    /** GeoService.villageIdCond on the pre-resolved columns: the deepest picked level wins. */
+    static String placeCond(Filters F, String m, Map<String, Object> params) {
+        if (!F.village.isEmpty()) return idEq(F.village, m + ".village_id", "village");
+        if (!F.facility.isEmpty()) return idEq(F.facility, m + ".facility_id", "facility");
+        if (!F.tu.isEmpty()) return idEq(F.tu, m + ".tu_id", "tu");
+        if (!F.district.isEmpty()) return idEq(F.district, m + ".district_id", "district");
+        if (!F.state.isEmpty()) return idEq(F.state, m + ".state_id", "state");
+        if (F.hasScopeStates()) {
+            List<String> ph = new ArrayList<>();
+            for (int i = 0; i < F.scopeStates.size(); i++) {
+                params.put("vst" + i, F.scopeStates.get(i));
+                ph.add(":vst" + i);
+            }
+            return m + ".state_id IN (" + String.join(",", ph) + ")";
+        }
+        return null;
+    }
+
+    private static String idEq(String picked, String col, String param) {
+        return Num.posId(picked) == null ? "1 = 0" : col + " = :" + param;
+    }
+
+    private String ownerExists(String m, String extra) {
+        return "EXISTS (SELECT 1 FROM " + table("tbmja_fact_addr_owner") + " o WHERE o.address_id = " + m + ".address_id " + extra + ")";
+    }
+}
