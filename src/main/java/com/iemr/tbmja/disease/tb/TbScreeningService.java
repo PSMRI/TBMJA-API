@@ -1790,9 +1790,9 @@ public class TbScreeningService {
         return col + " IN (" + inList(ids, prefix, params) + ")";
     }
 
-    /** Map keyed by Number(r[idCol]) (as a double), first row per id wins. */
-    private Map<Double, Map<String, Object>> latestByBen(String sql, List<Object> ids, String idCol) {
-        Map<Double, Map<String, Object>> map = new HashMap<>();
+    /** Map keyed by the exact person id ({@link #idOut}: a Long, never a rounded double), first row per id wins. */
+    private Map<Object, Map<String, Object>> latestByBen(String sql, List<Object> ids, String idCol) {
+        Map<Object, Map<String, Object>> map = new HashMap<>();
         // In chunks: an export page holds 50,000 people, and an IN list that long makes MySQL read the whole
         // table instead of the index. A person's rows are all in one chunk, so "newest row per person" holds.
         for (List<Object> part : chunks(ids)) {
@@ -1800,7 +1800,7 @@ public class TbScreeningService {
             String full = sql + " AND " + idIn(part, idCol, p, "i") + " ORDER BY id DESC LIMIT " + (part.size() * 5);
             List<Map<String, Object>> rows = NativeQueryRepository.checked("beneficiary.latestByBen", () -> db.iemr(full, p));
             for (Map<String, Object> r : rows) {
-                Double id = toNumU(r.get(idCol));
+                Object id = idOut(r.get(idCol));
                 if (!map.containsKey(id)) map.put(id, cs(r));
             }
         }
@@ -1838,8 +1838,9 @@ public class TbScreeningService {
     private void attachTbColumns(List<Map<String, Object>> rows) {
         List<Object> ids = new ArrayList<>();
         for (Map<String, Object> r : rows) {
+            // exact: an 18-digit id rounded through a double would query (and attach) another person's rows
             double n = toNumU(r.get("id"));
-            if (n != 0 && !Double.isNaN(n)) ids.add(numOut(n));
+            if (n != 0 && !Double.isNaN(n)) ids.add(idOut(r.get("id")));
         }
         if (ids.isEmpty()) return;
         String I = db.iemrDb();
@@ -1874,17 +1875,18 @@ public class TbScreeningService {
     private void attachTbColumnsReporting(List<Map<String, Object>> rows) {
         List<Object> ids = new ArrayList<>();
         for (Map<String, Object> r : rows) {
+            // exact: an 18-digit id rounded through a double would query (and attach) another person's rows
             double n = toNumU(r.get("id"));
-            if (n != 0 && !Double.isNaN(n)) ids.add(numOut(n));
+            if (n != 0 && !Double.isNaN(n)) ids.add(idOut(r.get("id")));
         }
-        Map<Double, Map<String, Object>> diags = new HashMap<>(), screens = new HashMap<>(), sus = new HashMap<>(),
+        Map<Object, Map<String, Object>> diags = new HashMap<>(), screens = new HashMap<>(), sus = new HashMap<>(),
                 conf = new HashMap<>(), visits = new HashMap<>();
         for (List<Object> part : chunks(ids)) {
             Map<String, Object> q = new LinkedHashMap<>();
             for (Map<String, Object> t : db.iemr("SELECT * FROM " + reporting.table("tbmja_fact_ben_tb") + " WHERE "
                     + idIn(part, "ben_reg_id", q, "t"), q)) {
                 Object ben = t.get("ben_reg_id");
-                Double key = toNumU(ben);
+                Object key = idOut(ben);
                 if (t.get("d_id") != null) diags.put(key, row("ben_reg_id", ben, "is_digital_chest_xray_conducted", t.get("d_cxr_done"),
                         "digital_chest_xray_result", t.get("d_cxr_result"), "is_truenat_conducted", t.get("d_tn_done"),
                         "truenat_result", t.get("d_tn_result"), "id", t.get("d_id")));
@@ -1907,11 +1909,11 @@ public class TbScreeningService {
     }
 
     /** The cxr / tn / status / ageSex columns of each list row from the person's newest rows. */
-    private void labelTbColumns(List<Map<String, Object>> rows, Map<Double, Map<String, Object>> diags,
-                                Map<Double, Map<String, Object>> screens, Map<Double, Map<String, Object>> susRows,
-                                Map<Double, Map<String, Object>> confRows, Map<Double, Map<String, Object>> visitRows) {
+    private void labelTbColumns(List<Map<String, Object>> rows, Map<Object, Map<String, Object>> diags,
+                                Map<Object, Map<String, Object>> screens, Map<Object, Map<String, Object>> susRows,
+                                Map<Object, Map<String, Object>> confRows, Map<Object, Map<String, Object>> visitRows) {
         for (Map<String, Object> r : rows) {
-            Double id = toNumU(r.get("id"));
+            Object id = idOut(r.get("id"));
             Map<String, Object> diag = diags.get(id);
             Map<String, Object> screening = screens.get(id);
             Map<String, Object> sus = susRows.get(id);
@@ -1933,8 +1935,8 @@ public class TbScreeningService {
     }
 
     @SuppressWarnings("unchecked")
-    private static Map<Double, Map<String, Object>> idMap(Object o) {
-        return o instanceof Map<?, ?> ? (Map<Double, Map<String, Object>>) o : new HashMap<>();
+    private static Map<Object, Map<String, Object>> idMap(Object o) {
+        return o instanceof Map<?, ?> ? (Map<Object, Map<String, Object>>) o : new HashMap<>();
     }
 
     private static String inList(List<?> ids, String prefix, Map<String, Object> params) {
@@ -2728,10 +2730,12 @@ public class TbScreeningService {
         if (all.isEmpty()) return null;
         Map<String, Object> p2 = new LinkedHashMap<>();
         String ph2 = inList(all, "c", p2);
+        // chest X-ray results only: a Truenat (MTB / MDR_RIF) result must never fill the AI (CAD) block
         List<Map<String, Object>> rows = NativeQueryRepository.optional("profile.cxrAi", () -> db.iemr(tpl("""
                 SELECT r.raw_response_json, r.result_summary, r.provider_status, r.tb_confidence, r.created_date
                      FROM ${RES} r
                      WHERE r.beneficiary_id IN (${ph2})
+                       AND UPPER(r.result_type) = 'XRAY_CHEST'
                        AND (r.deleted = 0 OR r.deleted IS NULL)
                      ORDER BY r.id DESC
                      LIMIT 20""", "ph2", ph2, "RES", tbSrc("tb_diagnostic_result")), p2), List.of());

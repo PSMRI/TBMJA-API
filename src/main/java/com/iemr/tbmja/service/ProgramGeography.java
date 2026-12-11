@@ -196,6 +196,9 @@ public class ProgramGeography {
                 cur.setLength(0);
             } else cur.append(ch);
         }
+        // an open quote at the end of the row would swallow the remaining columns: refuse the file, so
+        // reload() keeps the previous geography instead of installing a reduced one
+        if (quoted) throw new IllegalStateException("app.geography.file has an unterminated quote: " + line);
         out.add(cur.toString());
         return out.toArray(new String[0]);
     }

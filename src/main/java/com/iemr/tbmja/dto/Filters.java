@@ -37,7 +37,8 @@ public class Filters {
     public String campStatus = "";
 
     /** One camp's team and dates: a record counts when its van and date fall inside one. */
-    public record CampWindow(int vanId, String start, String end) { }
+    /** A matching camp: its van and village, and its first and last visit day (a bound, not every day in it). */
+    public record CampWindow(int vanId, Integer villageId, String start, String end) { }
 
     /** Camps matching {@link #campStatus}; null = no camp limit, empty = nothing matches. */
     public List<CampWindow> campWindows = null;
@@ -50,13 +51,6 @@ public class Filters {
     public List<Integer> scopeStates = null;
     /** Camp Team Lead: allowed camp teams when no single team is picked. Null = no limit. */
     public List<Integer> scopeTeams = null;
-
-    // Resolved labels (null = not looked up yet). Mirrors F._villageName etc.
-    public String villageName = null;
-    public String stateName = null;
-    public String districtName = null;
-    public List<String> scopeStateNames = null;
-    public boolean labelsReady = false;
 
     public static String dateStr(Object v) {
         String s = v == null ? "" : String.valueOf(v).trim();
@@ -117,11 +111,6 @@ public class Filters {
         f.denyGeo = denyGeo;
         f.scopeStates = scopeStates == null ? null : new ArrayList<>(scopeStates);
         f.scopeTeams = scopeTeams == null ? null : new ArrayList<>(scopeTeams);
-        f.villageName = villageName;
-        f.stateName = stateName;
-        f.districtName = districtName;
-        f.scopeStateNames = scopeStateNames == null ? null : new ArrayList<>(scopeStateNames);
-        f.labelsReady = labelsReady;
         return f;
     }
 

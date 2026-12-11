@@ -4,12 +4,10 @@ import com.iemr.tbmja.support.IdentityKeys;
 import com.iemr.tbmja.dto.Filters;
 import com.iemr.tbmja.dto.SqlPart;
 import com.iemr.tbmja.repository.NativeQueryRepository;
-import com.iemr.tbmja.support.DashCache;
 import com.iemr.tbmja.support.Limits;
 import com.iemr.tbmja.support.Num;
 import com.iemr.tbmja.support.Par;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -19,8 +17,6 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
-import java.util.stream.Collectors;
 
 /**
  * Geography filters, role scope and the SQL fragments that restrict people / facilities / users
@@ -30,42 +26,27 @@ import java.util.stream.Collectors;
 @Service
 public class GeoService {
 
-    private static final TypeReference<String> STRING = new TypeReference<>() { };
-    private static final TypeReference<List<String>> STRINGS = new TypeReference<>() { };
-    private static final TypeReference<List<Map<String, Object>>> ROWS = new TypeReference<>() { };
     private static final int SUGGEST_LIMIT = 40;
 
     private final NativeQueryRepository db;
-    private final DashCache cache;
     private final String I;
     private final String D;
+    /** The programme's states / districts / TUs (see {@link ProgramGeography}). */
     private final ProgramGeography program;
 
-    /** No programme limit (code and tests that build the service by hand). */
-    public GeoService(NativeQueryRepository db, DashCache cache) {
-        this(db, cache, ProgramGeography.all());
-    }
-
-    @org.springframework.beans.factory.annotation.Autowired
-    public GeoService(NativeQueryRepository db, DashCache cache, ProgramGeography program) {
+    public GeoService(NativeQueryRepository db, ProgramGeography program) {
         this.db = db;
-        this.cache = cache;
         this.I = db.iemrDb();
         this.D = db.identityDb();
         this.program = program;
     }
 
-    /** The programme's states / districts / TUs (see {@link ProgramGeography}). */
     /** db_reporting, when Spring provides it; services built by hand (tests) read the live tables only. */
     private com.iemr.tbmja.reporting.Reporting reporting;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setReporting(com.iemr.tbmja.reporting.Reporting reporting) {
         this.reporting = reporting;
-    }
-
-    public ProgramGeography program() {
-        return program;
     }
 
     // ---------------------------------------------------------------- small SQL pieces
@@ -102,30 +83,11 @@ public class GeoService {
         List<Filters.CampWindow> camps = F.campWindows == null ? List.of() : F.campWindows;
         for (int i = 0; i < camps.size(); i++) {
             params.put("cv" + i, camps.get(i).vanId());
+            params.put("cvl" + i, camps.get(i).villageId());
             params.put("cs" + i, camps.get(i).start());
             params.put("ce" + i, camps.get(i).end());
         }
-        if (F.villageName != null && !F.villageName.isEmpty()) params.put("villageName", F.villageName);
-        if (F.stateName != null && !F.stateName.isEmpty()) params.put("stateName", F.stateName);
-        if (F.districtName != null && !F.districtName.isEmpty()) params.put("districtName", F.districtName);
-        List<String> names = F.scopeStateNames == null ? List.of() : F.scopeStateNames;
-        for (int i = 0; i < names.size(); i++) params.put("sstn" + i, names.get(i));
         return params;
-    }
-
-    /** AMRIT StateID for vans / PSM — those tables still store AMRIT ids, not Nikshay. */
-    private String amritStateIds(String idsSql) {
-        return "SELECT s.StateID\n    FROM " + I + ".m_state s\n    JOIN " + I + ".m_nikshay_state n ON LOWER(TRIM(s.StateName)) = LOWER(TRIM(n.StateName))\n"
-                + "    WHERE " + alive("n") + " AND n.NikshayStateID IN (" + idsSql + ")";
-    }
-
-    private String amritDistrictIds(String idsSql) {
-        return "SELECT a.DistrictID\n    FROM " + I + ".m_district a\n"
-                + "    JOIN " + I + ".m_state s ON s.StateID = a.StateID\n"
-                + "    JOIN " + I + ".m_nikshay_state n ON LOWER(TRIM(s.StateName)) = LOWER(TRIM(n.StateName))\n"
-                + "    JOIN " + I + ".m_nikshay_district nd ON nd.NikshayStateID = n.NikshayStateID\n"
-                + "      AND LOWER(TRIM(a.DistrictName)) = LOWER(TRIM(nd.DistrictName))\n"
-                + "    WHERE " + alive("nd") + " AND nd.NikshayDistrictID IN (" + idsSql + ")";
     }
 
     private static String notAssam(String alias) {
@@ -188,25 +150,39 @@ public class GeoService {
     }
 
     /**
-     * Camp status limit on a mapping row: "" when there is none, else the row's van and date must
-     * fall inside one of the matching camps. Params cv/cs/ce come from {@link #filterParams}.
+     * Camp status limit on a registration row: "" when there is none, else the row must belong to one of the
+     * matching camps: the camp's van, the camp's village ({@code villageCol}, the person's address village), a
+     * date inside the camp's first and last day, and ({@code visitDay}) a day on which that van actually had
+     * visits in that village, so a day between two visits does not count. Params cv/cvl/cs/ce come from
+     * {@link #filterParams}.
+     *
+     * @param visitDay condition true when van {@code vanCol} had a visit in village {@code villageCol} on the
+     *                 day of {@code dateCol}: {@link #liveVisitDay} or {@code Reporting.visitDay}
      */
-    public static String campSql(String vanCol, String dateCol, Filters F) {
+    public static String campSql(String vanCol, String villageCol, String dateCol, Filters F, String visitDay) {
         if (F.campWindows == null) return "";
         if (F.campWindows.isEmpty()) return "AND 1 = 0";
         List<String> ors = new ArrayList<>();
         for (int i = 0; i < F.campWindows.size(); i++) {
-            ors.add("(" + vanCol + " = :cv" + i + " AND " + dateCol + " >= :cs" + i
+            ors.add("(" + vanCol + " = :cv" + i + " AND " + villageCol + " = :cvl" + i + " AND " + dateCol + " >= :cs" + i
                     + " AND " + dateCol + " < DATE_ADD(:ce" + i + ", INTERVAL 1 DAY))");
         }
-        return "AND (" + String.join(" OR ", ors) + ")";
+        return "AND (" + String.join(" OR ", ors) + ") AND " + visitDay;
+    }
+
+    /** {@link #campSql}'s visit-day check on the live visits (i_ben_flow_outreach, as CampService builds camps). */
+    public static String liveVisitDay(String I, String vanCol, String villageCol, String dateCol) {
+        return "EXISTS (SELECT 1 FROM " + I + ".i_ben_flow_outreach cvd WHERE cvd.vanID = " + vanCol
+                + " AND cvd.villageID = " + villageCol + " AND (cvd.deleted = 0 OR cvd.deleted IS NULL)"
+                + " AND DATE(COALESCE(cvd.visitDate, cvd.registrationDate, cvd.created_date)) = DATE(" + dateCol + "))";
     }
 
     /** Camp status limit for a joined address row: the person was registered at a matching camp. */
     private String campAddressSql(String alias, Filters F) {
         if (F.campWindows == null) return "";
         if (F.campWindows.isEmpty()) return "AND 1 = 0";
-        return "AND " + IdentityKeys.ownerExists(D, alias, "cm", campSql("cm.VanID", "cm.CreatedDate", F));
+        return "AND " + IdentityKeys.ownerExists(D, alias, "cm", campSql("cm.VanID", alias + ".PermVillageId", "cm.CreatedDate", F,
+                liveVisitDay(I, "cm.VanID", alias + ".PermVillageId", "cm.CreatedDate")));
     }
 
     /** Camp team limit for a joined address row: the person was registered by an allowed van. */
@@ -216,62 +192,6 @@ public class GeoService {
     }
 
     // ---------------------------------------------------------------- label lookups
-
-    private String cachedName(String key, String sql, Map<String, Object> params) {
-        String name = cache.once("geo-name:" + key, cache.geoLabelTtlMs(), STRING, () -> {
-            List<Map<String, Object>> rows = NativeQueryRepository.checked("geo.cachedName", () -> db.iemr(sql, params));
-            Object n = rows.isEmpty() ? null : rows.get(0).get("name");
-            return n == null ? "" : String.valueOf(n).trim();
-        });
-        return name == null ? "" : name;
-    }
-
-    /** Fills F.villageName / stateName / districtName / scopeStateNames once. Thread-safe per F. */
-    public void resolveGeoLabels(Filters F) {
-        synchronized (F) {
-            if (F.labelsReady) return;
-            if (!F.village.isEmpty() && F.villageName == null) {
-                F.villageName = cachedName("v:" + F.village,
-                        "SELECT LOWER(TRIM(n.VillageName)) name FROM " + I + ".m_nikshay_village n WHERE n.NikshayVillageID = :id LIMIT 1",
-                        idParam(F.village));
-            }
-            if (!F.state.isEmpty() && F.stateName == null) {
-                F.stateName = cachedName("s:" + F.state,
-                        "SELECT n.StateName name FROM " + I + ".m_nikshay_state n WHERE " + alive("n") + " AND n.NikshayStateID = :id LIMIT 1",
-                        idParam(F.state));
-            }
-            if (!F.district.isEmpty() && F.districtName == null) {
-                F.districtName = cachedName("d:" + F.district,
-                        "SELECT nd.DistrictName name FROM " + I + ".m_nikshay_district nd WHERE " + alive("nd") + " AND nd.NikshayDistrictID = :id LIMIT 1",
-                        idParam(F.district));
-            }
-            if (F.hasScopeStates() && F.scopeStateNames == null) {
-                List<Long> ids = F.scopeStates.stream().map(Num::posId).filter(Objects::nonNull).toList();
-                String key = "geo-name:scope:" + ids.stream().map(String::valueOf).collect(Collectors.joining(","));
-                F.scopeStateNames = cache.once(key, cache.geoLabelTtlMs(), STRINGS, () -> {
-                    if (ids.isEmpty()) return List.<String>of();
-                    Map<String, Object> params = new LinkedHashMap<>();
-                    String ph = placeholders(ids, "id", params);
-                    List<Map<String, Object>> rows = NativeQueryRepository.checked("geo.scopeStateNames", () -> db.iemr(
-                            "SELECT n.StateName name FROM " + I + ".m_nikshay_state n\n           WHERE " + alive("n")
-                                    + " AND n.NikshayStateID IN (" + ph + ")", params));
-                    LinkedHashSet<String> names = new LinkedHashSet<>();
-                    for (Map<String, Object> r : rows) {
-                        String n = r.get("name") == null ? "" : String.valueOf(r.get("name")).trim();
-                        if (!n.isEmpty()) names.add(n);
-                    }
-                    return new ArrayList<>(names);
-                });
-            }
-            F.labelsReady = true;
-        }
-    }
-
-    private static Map<String, Object> idParam(String v) {
-        Map<String, Object> p = new HashMap<>();
-        p.put("id", Num.posId(v));
-        return p;
-    }
 
     private static String placeholders(Collection<?> ids, String prefix, Map<String, Object> params) {
         List<String> ph = new ArrayList<>();
@@ -289,38 +209,6 @@ public class GeoService {
         return c == null ? List.of() : List.of(c);
     }
 
-    private List<String> vanConds(String vanAlias, String psmAlias, Filters F) {
-        List<String> parts = new ArrayList<>();
-        if (!F.state.isEmpty()) {
-            parts.add("(" + vanAlias + ".StateID IN (" + amritStateIds(":state") + ") OR " + psmAlias + ".StateID IN (" + amritStateIds(":state") + "))");
-        }
-        if (!F.district.isEmpty()) parts.add(vanAlias + ".DistrictID IN (" + amritDistrictIds(":district") + ")");
-        return parts;
-    }
-
-    /**
-     * Permanent address: the mapping's own address row (IdentityKeys.address).
-     * Van-pair copies can show a different PermVillage than the identity row.
-     */
-    private String addressExistsSql(String benCol, String extraAnd, Filters F) {
-        return "EXISTS (\n    SELECT 1\n    FROM " + D + ".i_beneficiarymapping gm\n"
-                + "    INNER JOIN " + D + ".i_beneficiaryaddress ga\n"
-                + "      ON " + IdentityKeys.address(D, "ga", "gm") + "\n     AND ga.Deleted = 0\n"
-                + "    WHERE gm.BenRegId = " + benCol + "\n"
-                + "      AND gm.BenRegId IS NOT NULL\n"
-                + "      AND " + notAssam("ga") + "\n"
-                + "      " + dateSql("gm.CreatedDate", F) + "\n"
-                + "      " + campSql("gm.VanID", "gm.CreatedDate", F) + "\n"
-                + "      " + extraAnd + "\n  )";
-    }
-
-    private String vanExistsSql(String vanCol, String extraAnd) {
-        return "EXISTS (\n    SELECT 1 FROM " + I + ".m_van v\n"
-                + "    LEFT JOIN " + I + ".m_facility f ON f.FacilityID = v.FacilityID\n"
-                + "    LEFT JOIN " + I + ".m_providerservicemapping psm ON psm.ProviderServiceMapID = v.ProviderServiceMapID\n"
-                + "    WHERE v.VanID = " + vanCol + "\n      " + extraAnd + "\n  )";
-    }
-
     // ---------------------------------------------------------------- public fragments
 
     /** WHERE fragment when mapping + permanent address are already joined as {@code alias}. */
@@ -334,113 +222,7 @@ public class GeoService {
                 params, "");
     }
 
-    /**
-     * Village / facility / TU use the permanent address village id only — vans have no village.
-     * State / district may still match a van when the person has no address row.
-     */
-    public SqlPart personGeoSql(Filters F, String benCol, String vanCol, String psmCol) {
-        resolveGeoLabels(F);
-        boolean placeLevel = !F.village.isEmpty() || !F.facility.isEmpty() || !F.tu.isEmpty();
-        if (F.denyGeo) return new SqlPart("AND 1 = 0", new LinkedHashMap<>());
-        if (!F.hasGeo() && F.hasScopeStates()) {
-            Map<String, Object> params = filterParams(F);
-            List<String> sph = new ArrayList<>();
-            for (int i = 0; i < F.scopeStates.size(); i++) {
-                params.put("sst" + i, F.scopeStates.get(i));
-                sph.add(":sst" + i);
-            }
-            String ins = String.join(",", sph);
-            List<String> bits = new ArrayList<>();
-            if (benCol != null) {
-                String byVillage = villageIdCond("ga.PermVillageId", F, params);
-                bits.add(addressExistsSql(benCol, (byVillage != null ? "AND " + byVillage : "AND 1 = 0")
-                        + " " + teamSql("gm.VanID", F), F));
-            }
-            if (vanCol != null) {
-                bits.add(vanExistsSql(vanCol, "AND (v.StateID IN (" + amritStateIds(ins) + ") OR psm.StateID IN (" + amritStateIds(ins) + "))"
-                        + " " + teamSql("v.VanID", F)));
-            }
-            if (psmCol != null && !F.hasTeamLimit()) {
-                bits.add("EXISTS (\n        SELECT 1 FROM " + I + ".m_providerservicemapping psm\n"
-                        + "        WHERE psm.ProviderServiceMapID = " + psmCol + "\n"
-                        + "          AND psm.StateID IN (" + amritStateIds(ins) + ")\n      )");
-            }
-            if (bits.isEmpty()) return new SqlPart("AND 1 = 0", new LinkedHashMap<>());
-            return new SqlPart("AND (" + String.join(" OR ", bits) + ")", params);
-        }
-        if (!F.hasGeo()) {
-            if (benCol != null) return new SqlPart("AND " + addressExistsSql(benCol, teamSql("gm.VanID", F), F), filterParams(F));
-            if (vanCol != null && F.hasTeamLimit()) {
-                return new SqlPart("AND " + vanExistsSql(vanCol, teamSql("v.VanID", F)), filterParams(F));
-            }
-            if (F.hasTeamLimit()) return new SqlPart("AND 1 = 0", new LinkedHashMap<>());
-            return new SqlPart("", new LinkedHashMap<>());
-        }
-        Map<String, Object> params = filterParams(F);
-        List<String> addr = addressConds("ga", F, params);
-        List<String> bits = new ArrayList<>();
-        if (benCol != null) {
-            bits.add(addressExistsSql(benCol, (addr.isEmpty() ? "" : "AND " + String.join(" AND ", addr))
-                    + " " + teamSql("gm.VanID", F), F));
-        }
-        if (!placeLevel) {
-            List<String> van = vanConds("v", "psm", F);
-            if (vanCol != null && !van.isEmpty()) {
-                bits.add(vanExistsSql(vanCol, "AND " + String.join(" AND ", van) + " " + teamSql("v.VanID", F)));
-            }
-            if (psmCol != null && !F.state.isEmpty() && !F.hasTeamLimit()) {
-                bits.add("EXISTS (\n        SELECT 1 FROM " + I + ".m_providerservicemapping psm\n"
-                        + "        WHERE psm.ProviderServiceMapID = " + psmCol + "\n"
-                        + "          AND psm.StateID IN (" + amritStateIds(":state") + ")\n      )");
-            }
-        }
-        if (bits.isEmpty()) return new SqlPart(placeLevel ? "AND 1 = 0" : "", params);
-        return new SqlPart("AND (" + String.join(" OR ", bits) + ")", params);
-    }
-
-    public SqlPart facilityWhere(Filters F, String alias) {
-        if (F.denyGeo) return new SqlPart("1 = 0", new LinkedHashMap<>());
-        Map<String, Object> params = filterParams(F);
-        List<String> parts = new ArrayList<>();
-        parts.add(alive(alias));
-        if (F.hasScopeStates() && F.state.isEmpty()) {
-            List<String> sph = new ArrayList<>();
-            for (int i = 0; i < F.scopeStates.size(); i++) {
-                params.put("sst" + i, F.scopeStates.get(i));
-                sph.add(":sst" + i);
-            }
-            parts.add("EXISTS (\n      SELECT 1 FROM " + I + ".m_providerservicemapping psm\n"
-                    + "      WHERE psm.ProviderServiceMapID = " + alias + ".ProviderServiceMapID\n"
-                    + "        AND psm.StateID IN (" + amritStateIds(String.join(",", sph)) + ")\n    )");
-        }
-        if (!F.state.isEmpty()) {
-            parts.add("EXISTS (\n      SELECT 1 FROM " + I + ".m_providerservicemapping psm\n"
-                    + "      WHERE psm.ProviderServiceMapID = " + alias + ".ProviderServiceMapID\n"
-                    + "        AND psm.StateID IN (" + amritStateIds(":state") + ")\n    )");
-        }
-        if (!F.district.isEmpty()) parts.add(alias + ".DistrictID IN (" + amritDistrictIds(":district") + ")");
-        return new SqlPart(String.join(" AND ", parts), params);
-    }
-
-    public SqlPart userGeoSql(Filters F, String userAlias) {
-        if (F.state.isEmpty()) return new SqlPart("", new LinkedHashMap<>());
-        Map<String, Object> params = filterParams(F);
-        return new SqlPart("AND EXISTS (\n      SELECT 1 FROM " + I + ".m_userservicerolemapping r\n"
-                + "      LEFT JOIN " + I + ".m_providerservicemapping psm ON psm.ProviderServiceMapID = r.ProviderServiceMapID\n"
-                + "      WHERE r.UserID = " + userAlias + ".UserID\n"
-                + "        AND " + alive("r") + "\n"
-                + "        AND (r.StateID IN (" + amritStateIds(":state") + ") OR psm.StateID IN (" + amritStateIds(":state") + "))\n    )", params);
-    }
-
     // ---------------------------------------------------------------- role scope
-
-    private static Integer intOrNull(String v) {
-        try {
-            return v == null || v.isBlank() ? null : (int) Double.parseDouble(v.trim());
-        } catch (NumberFormatException e) {
-            return null;
-        }
-    }
 
     /**
      * Camp teams that worked in the picked village, for the filter bar's last level

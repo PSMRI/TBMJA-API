@@ -53,11 +53,8 @@ public class AppProperties {
 
     public static class Cache {
         private String prefix = "tbmja:cache:";
-        private long geoLabelTtlMs = 300_000;
 
         public String getPrefix() { return prefix; }
         public void setPrefix(String prefix) { this.prefix = prefix; }
-        public long getGeoLabelTtlMs() { return geoLabelTtlMs; }
-        public void setGeoLabelTtlMs(long v) { this.geoLabelTtlMs = v; }
     }
 }

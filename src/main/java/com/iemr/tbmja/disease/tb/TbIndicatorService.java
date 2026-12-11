@@ -141,9 +141,11 @@ public class TbIndicatorService {
     static final String NO_MONTH = "unknown";
 
     /** GET /api/tb/dashboard/indicators */
+    @SuppressWarnings("unchecked")
     public Map<String, Object> indicators(Filters F) {
-        Map<String, Object> counts = counts(F);
-        List<Map<String, Object>> groups = breakdownRows(F);
+        Map<String, Object> data = countsAndBreakdown(F);
+        Map<String, Object> counts = data.get("counts") instanceof Map<?, ?> c ? (Map<String, Object>) c : Map.of();
+        List<Map<String, Object>> groups = data.get("rows") instanceof List<?> l ? (List<Map<String, Object>>) l : List.of();
         List<String> months = months(F, groups);
         List<Map<String, Object>> out = new ArrayList<>();
         Map<String, Object> monthly30 = null;
@@ -455,11 +457,6 @@ public class TbIndicatorService {
                     "RR/MDR-TB diagnosed (4.1) with no treatment start date: 4.1 less 5.0.",
                     "a.kind = 0 AND a.drtb = 1 AND a.tx = 0", "s.drtb = 1 AND s.tx = 0"));
 
-    /** The gap outcome keys, for the beneficiary list. */
-    public static boolean isGap(String outcome) {
-        return GAPS.stream().anyMatch(g -> g.key().equals(outcome));
-    }
-
     /**
      * GET /api/tb/dashboard/followup: each follow-up list with its count for the scope, area and dates (people
      * screened in the period, as the indicators). Read from db_reporting only.
@@ -639,27 +636,62 @@ public class TbIndicatorService {
     }
 
     /**
-     * The indicator sums per (month, sex, age): each person once, in the month of their first screening visit in
-     * the period and aged on that day. From db_reporting when it is ready, else from the live tables.
+     * {@link #counts} and the indicator sums per (month, sex, age) (each person once, in the month of their first
+     * screening visit in the period and aged on that day) together, cached as one entry: {"counts": .., "rows": ..}. On
+     * db_reporting both come from ONE statement (totals UNION ALL breakdown): a statement holds its tables until it
+     * ends, so the nightly RENAME cannot fall between the two parts and the monthly values always sum to the total
+     * of the same generation.
      */
-    @SuppressWarnings("unchecked")
-    List<Map<String, Object>> breakdownRows(Filters F) {
-        Map<String, Object> wrapped = cache.filterMap("tb:indicators:breakdown", F, () -> {
-            List<Map<String, Object>> fast = reporting.attempt("tb.indicators.breakdown", () -> {
-                Map<String, Object> params = new LinkedHashMap<>();
-                return db.iemr(breakdownReportingSql(F, params), params);
-            });
-            List<Map<String, Object>> rows = fast != null ? fast
-                    : NativeQueryRepository.checked("tb.indicators.breakdown", () -> {
-                        Map<String, Object> params = new LinkedHashMap<>();
-                        return db.iemr(breakdownSql(F, params), params);
-                    });
+    Map<String, Object> countsAndBreakdown(Filters F) {
+        Map<String, Object> got = cache.filterMap("tb:indicators:all", F, () -> {
+            Map<String, Object> fast = reporting.attempt("tb.indicators.all", () -> countsAndBreakdownReporting(F));
+            if (fast != null) return fast;
             Map<String, Object> m = new LinkedHashMap<>();
-            m.put("rows", rows == null ? List.of() : rows);
+            m.put("counts", NativeQueryRepository.checked("tb.indicators", () -> {
+                Map<String, Object> params = new LinkedHashMap<>();
+                List<Map<String, Object>> rows = db.iemr(sql(F, params), params);
+                return rows.isEmpty() ? new LinkedHashMap<String, Object>() : rows.get(0);
+            }));
+            m.put("rows", NativeQueryRepository.checked("tb.indicators.breakdown", () -> {
+                Map<String, Object> params = new LinkedHashMap<>();
+                return db.iemr(breakdownSql(F, params), params);
+            }));
             return m;
         });
-        Object rows = wrapped == null ? null : wrapped.get("rows");
-        return rows instanceof List<?> l ? (List<Map<String, Object>>) l : List.of();
+        return got == null ? Map.of() : got;
+    }
+
+    /** {@link #countsAndBreakdown} on db_reporting: one statement, rows tagged T (the totals) or B (breakdown). */
+    private Map<String, Object> countsAndBreakdownReporting(Filters F) {
+        String asOf = reporting.asOf();
+        Map<String, Object> params = new LinkedHashMap<>();
+        String agg = aggSql(F, params);
+        if (agg == null) params.clear();
+        String totals = agg != null ? agg : reportingSql(F, params);
+        // the breakdown's params are the same filter params (same names, same values)
+        String breakdown = breakdownReportingSql(F, params);
+        String sql = "SELECT 'T' part, NULL month, NULL sex, NULL age, t.*\nFROM (\n" + totals + "\n) t\n"
+                + "UNION ALL\n"
+                + "SELECT 'B', b.*\nFROM (\n" + breakdown + "\n) b";
+        Map<String, Object> counts = new LinkedHashMap<>();
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map<String, Object> r : db.iemr(sql, params)) {
+            Map<String, Object> row = new LinkedHashMap<>(r);
+            Object part = row.remove("part");
+            if ("T".equals(String.valueOf(part))) {
+                row.remove("month");
+                row.remove("sex");
+                row.remove("age");
+                counts = row;
+            } else {
+                rows.add(row);
+            }
+        }
+        counts.put("reportingAsOf", asOf);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("counts", counts);
+        m.put("rows", rows);
+        return m;
     }
 
     /** "SELECT month, sex, age, SUM(..) i1_0, ..." over per-person rows p (with visit, gender, dob), s and c. */

@@ -158,12 +158,13 @@ public class ReportingEtlJob {
         Log.info("reporting.etl_start", Map.of("trigger", trigger, "run", runId));
         Map<String, Object> counts = new LinkedHashMap<>();
         String step = "prepare";
+        Map<String, String> settled;
+        java.util.Set<String> unchanged = new java.util.HashSet<>();
         try {
             for (String sql : ReportingEtlSql.prepare(R)) exec(c, sql);
-            // copies of the source tables the APIs read (profile, names, masters, admin): first, as they are plain copies
+            // copies of the source tables the APIs read (profile, names, masters): first, as they are plain copies
             List<ReportingEtlSql.Step> steps = new ArrayList<>();
             // a master whose source is unchanged since its last copy keeps its live copy: no _new copy, no swap
-            java.util.Set<String> unchanged = new java.util.HashSet<>();
             Map<String, String> changed = new LinkedHashMap<>();
             Map<String, String> known = fingerprints(c, R);
             for (ReportingEtlSql.Mirror m : ReportingEtlSql.MIRRORS) {
@@ -203,20 +204,18 @@ public class ReportingEtlJob {
                 counts.put(s.name(), rows);
                 Log.info("reporting.etl_step", Map.of("run", runId, "step", s.name(), "rows", rows, "ms", ms));
             }
+            // fingerprints taken again now the copies are filled: a source that changed during its copy must not
+            // be recorded as copied, or a later run could skip a copy that does not match the source
+            settled = new LinkedHashMap<>();
+            for (Map.Entry<String, String> e : changed.entrySet()) {
+                ReportingEtlSql.Mirror m = mirror(e.getKey());
+                String schema = m.identity() ? D : I;
+                String after = fingerprint(c, schema, m, columns(c, schema, m.table()));
+                settled.put(e.getKey(), after.equals(e.getValue()) ? e.getValue() : null);
+            }
             step = "swap";
+            // the RENAME is the publication: from here on the new tables are live
             exec(c, ReportingEtlSql.swap(R, unchanged));
-            for (Map.Entry<String, String> e : changed.entrySet()) saveFingerprint(c, R, e.getKey(), e.getValue());
-            Log.info("reporting.etl_masters", Map.of("run", runId, "copied", changed.size(), "unchanged", unchanged.size()));
-            step = "cleanup";
-            for (String sql : ReportingEtlSql.cleanup(R)) exec(c, sql);
-            // source copies no longer read (replaced by denormalised tables): dropped
-            for (String t : retiredCopies(c, R)) exec(c, "DROP TABLE IF EXISTS " + R + ".`" + t + "`");
-            long ms = System.currentTimeMillis() - t0;
-            finishRun(c, R, runId, "SUCCESS", ms, counts, null);
-            reporting.markSuccess(startedAt.substring(0, 19));
-            // cached answers were computed from the old tables: drop them, the next request reads the new ones
-            long evicted = cache == null ? 0 : cache.evictAll();
-            Log.info("reporting.etl_done", Map.of("run", runId, "ms", ms, "cacheEvicted", evicted));
         } catch (SQLException | RuntimeException err) {
             long ms = System.currentTimeMillis() - t0;
             Log.error("reporting.etl_failed", Log.err(err, Map.of("run", runId, "step", step)));
@@ -233,7 +232,56 @@ public class ReportingEtlJob {
                 Log.error("reporting.etl_log_failed", Log.err(logErr));
             }
             reporting.invalidate();
+            return;
         }
+        publish(c, R, runId, startedAt, t0, counts, settled, unchanged.size());
+    }
+
+    /**
+     * After the RENAME the new tables are live: the run is published whatever happens next. Records the master
+     * fingerprints, marks the run SUCCESS, sets the data time and empties the cache; a failed fingerprint or cleanup
+     * statement is logged and noted on the run, never turned into a FAILED run.
+     */
+    private void publish(Connection c, String R, long runId, String startedAt, long t0, Map<String, Object> counts,
+                         Map<String, String> settled, int unchanged) {
+        List<String> problems = new ArrayList<>();
+        for (Map.Entry<String, String> e : settled.entrySet()) {
+            try {
+                if (e.getValue() != null) saveFingerprint(c, R, e.getKey(), e.getValue());
+                else forgetFingerprint(c, R, e.getKey());
+            } catch (SQLException err) {
+                problems.add("fingerprint " + e.getKey() + ": " + err.getMessage());
+            }
+        }
+        long moved = settled.values().stream().filter(java.util.Objects::isNull).count();
+        Log.info("reporting.etl_masters", Map.of("run", runId, "copied", settled.size(), "unchanged", unchanged,
+                "changedDuringCopy", moved));
+        try {
+            for (String sql : ReportingEtlSql.cleanup(R)) exec(c, sql);
+            // source copies no longer read (replaced by denormalised tables): dropped
+            for (String t : retiredCopies(c, R)) exec(c, "DROP TABLE IF EXISTS " + R + ".`" + t + "`");
+        } catch (SQLException | RuntimeException err) {
+            // the next run drops _old tables and empties the working tables first
+            problems.add("cleanup: " + err.getMessage());
+        }
+        if (!problems.isEmpty()) {
+            Log.warn("reporting.etl_cleanup_failed", Map.of("run", runId, "problems", problems));
+        }
+        long ms = System.currentTimeMillis() - t0;
+        try {
+            finishRun(c, R, runId, "SUCCESS", ms, counts, problems.isEmpty() ? null : "published; " + String.join("; ", problems));
+        } catch (SQLException err) {
+            Log.error("reporting.etl_log_failed", Log.err(err));
+        }
+        reporting.markSuccess(startedAt.substring(0, 19));
+        // cached answers were computed from the old tables: drop them, the next request reads the new ones
+        long evicted = cache == null ? 0 : cache.evictAll();
+        Log.info("reporting.etl_done", Map.of("run", runId, "ms", ms, "cacheEvicted", evicted));
+    }
+
+    private static ReportingEtlSql.Mirror mirror(String name) {
+        for (ReportingEtlSql.Mirror m : ReportingEtlSql.MIRRORS) if (m.name().equals(name)) return m;
+        throw new IllegalStateException("unknown mirror " + name);
     }
 
     // ---------------------------------------------------------------- JDBC helpers (one connection, no timeout)
@@ -343,6 +391,14 @@ public class ReportingEtlJob {
                 + " VALUES (?, ?, NOW()) ON DUPLICATE KEY UPDATE fingerprint = VALUES(fingerprint), copied_at = NOW()")) {
             ps.setString(1, table);
             ps.setString(2, fp);
+            ps.executeUpdate();
+        }
+    }
+
+    /** The copy may not match any one state of its source: no fingerprint, so the next run copies it again. */
+    private static void forgetFingerprint(Connection c, String R, String table) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("DELETE FROM " + R + ".tbmja_etl_table_state WHERE table_name = ?")) {
+            ps.setString(1, table);
             ps.executeUpdate();
         }
     }

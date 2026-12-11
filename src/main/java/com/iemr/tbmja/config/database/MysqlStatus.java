@@ -95,26 +95,47 @@ public class MysqlStatus {
         }
     }
 
+    /**
+     * Marks MySQL reachable. Every recovery path (scheduled ping, health retry, a successful repository query)
+     * comes here; the one call that flips down -> up publishes {@link MysqlUpEvent}.
+     */
     public void markUp() {
-        boolean wasDown = !ok;
-        ok = true;
-        retrying = false;
-        lastError = "";
-        attempts = 0;
+        boolean wasDown;
+        synchronized (this) {
+            wasDown = !ok;
+            ok = true;
+            retrying = false;
+            lastError = "";
+            attempts = 0;
+        }
         if (wasDown) {
             Log.info("mysql.up", Map.of("host", host));
+            publishUp();
+        }
+    }
+
+    /** Listener failures are logged and never reach the caller (a ping, a retry or a query). */
+    private void publishUp() {
+        try {
+            events.publishEvent(new MysqlUpEvent(this));
+        } catch (RuntimeException err) {
+            Log.error("mysql.reconnect_hook", Log.err(err));
         }
     }
 
     public void markDown(Throwable err) {
-        boolean wasOk = ok;
-        ok = false;
-        retrying = true;
         SQLException sql = Log.findSql(err);
-        lastError = sql != null && sql.getSQLState() != null
+        String error = sql != null && sql.getSQLState() != null
                 ? sql.getSQLState() + (sql.getErrorCode() != 0 ? "/" + sql.getErrorCode() : "")
                 : err == null ? "disconnected" : err.getClass().getSimpleName();
-        attempts += 1;
+        boolean wasOk;
+        synchronized (this) {
+            wasOk = ok;
+            ok = false;
+            retrying = true;
+            lastError = error;
+            attempts += 1;
+        }
         if (wasOk) {
             Map<String, Object> extra = new LinkedHashMap<>();
             extra.put("host", host);
@@ -155,16 +176,8 @@ public class MysqlStatus {
 
     @Scheduled(initialDelay = 0, fixedDelayString = "${app.mysql.watch-ms:8000}")
     public void watch() {
-        boolean wasOk = ok;
         try {
             ping();
-            if (ok && !wasOk) {
-                try {
-                    events.publishEvent(new MysqlUpEvent(this));
-                } catch (RuntimeException err) {
-                    Log.error("mysql.reconnect_hook", Log.err(err));
-                }
-            }
         } catch (RuntimeException err) {
             markDown(err);
         }

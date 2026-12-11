@@ -47,10 +47,6 @@ final class ReportingEtlSql {
     static final List<Mirror> MIRRORS = List.of(
             new Mirror(false, "m_district", List.of(), List.of()),
             new Mirror(false, "m_facility", List.of(), List.of()),
-            new Mirror(false, "m_item", List.of(), List.of()),
-            new Mirror(false, "m_itemcategory", List.of(), List.of()),
-            new Mirror(false, "m_labtests", List.of(), List.of()),
-            new Mirror(false, "m_manufacturer", List.of(), List.of()),
             new Mirror(false, "m_nikshay_device_configuration", List.of(), List.of()),
             new Mirror(false, "m_nikshay_device_village_mapping", List.of(), List.of()),
             new Mirror(false, "m_nikshay_district", List.of(), List.of()),
@@ -60,15 +56,10 @@ final class ReportingEtlSql {
             new Mirror(false, "m_nikshay_village", List.of(), List.of()),
             new Mirror(false, "m_providerservicemapping", List.of(), List.of()),
             new Mirror(false, "m_role", List.of(), List.of()),
-            new Mirror(false, "m_servicemaster", List.of(), List.of()),
             new Mirror(false, "m_state", List.of(), List.of()),
-            new Mirror(false, "m_supplier", List.of(), List.of()),
             new Mirror(false, "m_user", List.of("Password", "AgentPassword", "CZPassword", "dhistoken", "AadhaarNo", "PAN", "failed_attempt", "lock_timestamp"), List.of()),
             new Mirror(false, "m_userservicerolemapping", List.of(), List.of()),
-            new Mirror(false, "m_van", List.of(), List.of()),
-            new Mirror(false, "t_indent", List.of(), List.of()),
-            new Mirror(false, "t_itemstockentry", List.of(), List.of()),
-            new Mirror(false, "t_userattendance", List.of(), List.of()));
+            new Mirror(false, "m_van", List.of(), List.of()));
 
     /** Every table swapped at the end of a run: the built ones and the copies. */
     static List<String> swapped() {
@@ -247,7 +238,19 @@ final class ReportingEtlSql {
                 + "  ON d.BeneficiaryDetailsId = COALESCE(dr.details_id, dv.details_id, mp.BenDetailsId) AND d.Deleted = 0\n"
                 + "LEFT JOIN " + I + ".m_van v ON v.VanID = mp.VanID\n"
                 + "LEFT JOIN " + D + ".i_beneficiarycontacts ct ON ct.BenContactsID = mp.BenContactsId\n"
-                + "WHERE mp.Deleted = 0 AND mp.BenRegId IS NOT NULL"));
+                + "WHERE mp.Deleted = 0 AND mp.BenRegId IS NOT NULL\n"
+                // ids follow BenMapId, so the highest id of a person is their newest mapping
+                + "ORDER BY mp.BenMapId"));
+        // One row per person: a person with several live mappings keeps the newest (highest BenMapId) that has a
+        // live address, as DashboardRepo reads a person. The list pages, its total and every rollup then count
+        // the person once, in one area.
+        s.add(new Step("tbmja_fact_ben_map.dedupe", "DELETE m FROM " + R + ".tbmja_fact_ben_map_new m\n"
+                + "JOIN (\n"
+                + "  SELECT id FROM (\n"
+                + "    SELECT id, ROW_NUMBER() OVER (PARTITION BY ben_reg_id ORDER BY id DESC) rn\n"
+                + "    FROM " + R + ".tbmja_fact_ben_map_new\n"
+                + "  ) r WHERE r.rn > 1\n"
+                + ") d ON d.id = m.id"));
 
         // ---- households (TbScreeningService.householdBreakdown: live rmnch rows with a houseoldId)
         s.add(new Step("tbmja_fact_ben_household", "INSERT IGNORE INTO " + R + ".tbmja_fact_ben_household_new (ben_reg_id, household_id)\n"
@@ -399,7 +402,8 @@ final class ReportingEtlSql {
         // Who counts is exactly Reporting.mapWhere's: one row per person (tbmja_fact_ben_map), Assam left out,
         // area by the resolved ids, team by the person's address-owner vans (a "van set" id; tbmja_dim_vanset
         // lists its vans, 0 = no owner). Camp-window limits are not pre-computed: those requests keep the
-        // per-person query.
+        // per-person query. tbmja_fact_ben_map holds one row per person (step tbmja_fact_ben_map.dedupe), so each
+        // person adds 1 to exactly one group; tbmja_stg_ben_agg is keyed by ben_reg_id.
         s.add(new Step("tbmja_stg_vanset_addr", "INSERT INTO " + R + ".tbmja_stg_vanset_addr (address_id, vans_hash)\n"
                 + "SELECT o.address_id, SHA2(GROUP_CONCAT(DISTINCT o.van_id ORDER BY o.van_id SEPARATOR ','), 256)\n"
                 + "FROM " + R + ".tbmja_fact_addr_owner_new o\n"

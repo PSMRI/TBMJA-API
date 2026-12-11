@@ -150,10 +150,6 @@ public final class Fmt {
         return s.length() > 10 ? s.substring(0, 10) : s;
     }
 
-    public static String later() {
-        return "<span class=\"later\">Not available</span>";
-    }
-
     public static String laterText() {
         return "Not available";
     }

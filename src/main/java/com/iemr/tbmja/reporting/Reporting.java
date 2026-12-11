@@ -102,14 +102,17 @@ public class Reporting {
         return out;
     }
 
-    /** Called by the job after a successful swap. */
-    void markSuccess(String startedAt) {
+    /**
+     * Called by the job after a successful swap. Synchronized with {@link #refreshIfStale}: a refresh that read the
+     * run log before this success finishes first, so it cannot overwrite the new timestamp with its stale result.
+     */
+    synchronized void markSuccess(String startedAt) {
         this.asOf = startedAt;
         this.checkedAt = System.currentTimeMillis();
     }
 
     /** Forces the next {@link #ready} to re-read tbmja_etl_run_log. */
-    void invalidate() {
+    synchronized void invalidate() {
         this.checkedAt = 0;
     }
 
@@ -169,7 +172,8 @@ public class Reporting {
         if (place != null) parts.add(place);
         if (F.hasTeamLimit()) parts.add(ownerExists(m, GeoService.teamSql("o.van_id", F)));
         if (F.campWindows != null) {
-            parts.add(F.campWindows.isEmpty() ? "1 = 0" : ownerExists(m, GeoService.campSql("o.van_id", "o.created_date", F)));
+            parts.add(F.campWindows.isEmpty() ? "1 = 0" : ownerExists(m, GeoService.campSql("o.van_id", m + ".village_id",
+                    "o.created_date", F, visitDay("o.van_id", m + ".village_id", "o.created_date"))));
         }
         return "AND " + String.join(" AND ", parts);
     }
@@ -233,6 +237,12 @@ public class Reporting {
 
     private static String idEq(String picked, String col, String param) {
         return Num.posId(picked) == null ? "1 = 0" : col + " = :" + param;
+    }
+
+    /** GeoService.campSql's visit-day check on tbmja_agg_camp_day (one row per van, village and visit day). */
+    public String visitDay(String vanCol, String villageCol, String dateCol) {
+        return "EXISTS (SELECT 1 FROM " + table("tbmja_agg_camp_day") + " cvd WHERE cvd.van_id = " + vanCol
+                + " AND cvd.village_id = " + villageCol + " AND cvd.day = DATE(" + dateCol + "))";
     }
 
     private String ownerExists(String m, String extra) {

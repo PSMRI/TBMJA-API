@@ -39,7 +39,6 @@ public class DashCache {
     private final ObjectMapper json;
     private final String prefix;
     private final long dashTtlMs;
-    private final long geoLabelTtlMs;
     private final Map<String, CompletableFuture<String>> inflight = new ConcurrentHashMap<>();
     private volatile long redisWarnAt = 0;
 
@@ -48,7 +47,6 @@ public class DashCache {
         this.json = json;
         this.prefix = props.getCache().getPrefix();
         this.dashTtlMs = DASH_TTL_MS;
-        this.geoLabelTtlMs = props.getCache().getGeoLabelTtlMs();
     }
 
     public long dashTtlMs() { return dashTtlMs; }
@@ -85,7 +83,6 @@ public class DashCache {
             return -1;
         }
     }
-    public long geoLabelTtlMs() { return geoLabelTtlMs; }
 
     /** cachedFilter(name, F, DASH_TTL_MS, fn) for a Map result. */
     public Map<String, Object> filterMap(String name, com.iemr.tbmja.dto.Filters f, Supplier<?> fn) {

@@ -34,8 +34,11 @@ public class PageSupport {
     }
 
     /**
-     * Request filters for the signed-in user: geography clamped to their scope, then dates
-     * (default: last 30 days) and the camp status limit.
+     * Request filters: geography, dates (default: last 30 days) and the camp status limit, from the request.
+     *
+     * <p>No per-user geography: by design every signed-in user may see every area (the same rule as the
+     * beneficiary profile and X-ray routes). The role fields of {@link Filters} ({@code denyGeo},
+     * {@code scopeStates}, {@code scopeTeams}) are left unset, which the query builders read as "no limit".</p>
      */
     public Filters scopedFilters(HttpServletRequest req) {
         Filters F = geoScopedFilters(req);

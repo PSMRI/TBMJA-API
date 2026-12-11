@@ -212,38 +212,6 @@ public class CoverageService {
         return List.of(Num.l(row.get("tot")), Num.l(row.get("act")), 0L);
     }
 
-    /** tbmja_dim_geo_level columns, by level (0 state .. 4 village). */
-    private static final String[] GEO_COLS = {"state_id", "district_id", "tu_id", "facility_id", "village_id"};
-
-    /**
-     * {@link #countSql} on db_reporting.tbmja_dim_geo_level, which holds the rows of "level JOIN parents WHERE all
-     * live" per level, so the count needs no join.
-     */
-    static String reportingCountSql(int depth, Filters F, Set<Integer> activeIds, Map<String, Object> params, String table) {
-        String[] picks = {F.state, F.district, F.tu, F.facility, F.village};
-        List<String> where = new ArrayList<>();
-        where.add("g.level = " + depth);
-        for (int i = 0; i <= depth; i++) {
-            if (picks[i].isEmpty()) continue;
-            Long id = Num.posId(picks[i]);
-            if (id == null) return "SELECT 0 tot, 0 act";
-            params.put("pk" + i, id);
-            where.add("g." + GEO_COLS[i] + " = :pk" + i);
-        }
-        String act;
-        if (activeIds.isEmpty()) {
-            act = "0";
-        } else {
-            List<String> ph = new ArrayList<>();
-            int k = 0;
-            for (Integer id : activeIds) {
-                params.put("ac" + k, id);
-                ph.add(":ac" + k++);
-            }
-            act = "COALESCE(SUM(CASE WHEN g." + GEO_COLS[depth] + " IN (" + String.join(",", ph) + ") THEN 1 ELSE 0 END), 0)";
-        }
-        return "SELECT COUNT(*) tot, " + act + " act\nFROM " + table + " g\nWHERE " + String.join("\n  AND ", where);
-    }
 
     /** SELECT COUNT(*) tot, active count FROM level JOIN parents WHERE alive, picks and scope. */
     static String countSql(int depth, Filters F, Set<Integer> activeIds, Map<String, Object> params, String iemr) {
@@ -459,9 +427,15 @@ public class CoverageService {
                     throw new com.iemr.tbmja.web.PageSupport.ApiError(400, "too-many-rows");
                 }
             }
-            all.addAll((List<Map<String, Object>>) page.get("rows"));
+            List<Map<String, Object>> rows = (List<Map<String, Object>>) page.get("rows");
             after = (String) ((Map<String, Object>) page.get("paging")).get("nextCursor");
-        } while (after != null && all.size() < EXPORT_MAX);
+            // the count above may be cached or older than the pages read now: the rows themselves decide.
+            // Exactly EXPORT_MAX rows with no next page is a whole export; anything more is refused, never cut.
+            if (all.size() + rows.size() > EXPORT_MAX || (all.size() + rows.size() == EXPORT_MAX && after != null)) {
+                throw new com.iemr.tbmja.web.PageSupport.ApiError(400, "too-many-rows");
+            }
+            all.addAll(rows);
+        } while (after != null);
         Map<String, Object> out = new LinkedHashMap<>(first);
         out.remove("paging");
         out.put("rows", all);
@@ -632,10 +606,11 @@ public class CoverageService {
     Map<Integer, Long> screenedByRow(int depth, Filters F, List<Map<String, Object>> rows) {
         Map<Integer, Long> out = new java.util.HashMap<>();
         if (rows.isEmpty()) return out;
-        if (F.campWindows == null) {
-            Map<Integer, Long> fast = reporting.attempt("coverage.list.screened.agg", () -> screenedByRowAgg(depth, F, rows));
-            if (fast != null) return fast;
-        }
+        // the pre-computed table has no camp windows: a camp-status limit reads the per-person facts instead
+        Map<Integer, Long> fast = F.campWindows == null
+                ? reporting.attempt("coverage.list.screened.agg", () -> screenedByRowAgg(depth, F, rows))
+                : reporting.attempt("coverage.list.screened.camp", () -> screenedByRowFacts(depth, F, rows));
+        if (fast != null) return fast;
         String I = db.iemrDb();
         String D = db.identityDb();
         Map<String, Object> params = GeoService.filterParams(F);
@@ -662,7 +637,8 @@ public class CoverageService {
                 + "  AND " + group + " IN (" + String.join(",", ph) + ")\n"
                 + "  " + GeoService.dateSql("sr.visit_date", F) + "\n"
                 + "  " + GeoService.teamSql("mp.VanID", F) + "\n"
-                + "  " + GeoService.campSql("mp.VanID", "mp.CreatedDate", F) + "\n"
+                + "  " + GeoService.campSql("mp.VanID", "ad.PermVillageId", "mp.CreatedDate", F,
+                        GeoService.liveVisitDay(I, "mp.VanID", "ad.PermVillageId", "mp.CreatedDate")) + "\n"
                 + "GROUP BY " + group;
         for (Map<String, Object> r : NativeQueryRepository.checked("coverage.list.screened", () -> db.iemr(sql, params))) {
             out.put(Num.i(r.get("rid")), Num.l(r.get("screened")));
@@ -695,6 +671,37 @@ public class CoverageService {
                 + "WHERE " + com.iemr.tbmja.disease.tb.TbIndicatorService.firstInRange("a", F) + "\n"
                 + "  AND " + group + " IN (" + String.join(",", ph) + ")\n"
                 + "  " + GeoService.teamSql("a.van_id", F) + "\n"
+                + "GROUP BY " + group;
+        Map<Integer, Long> out = new java.util.HashMap<>();
+        for (Map<String, Object> r : db.iemr(sql, params)) out.put(Num.i(r.get("rid")), Num.l(r.get("screened")));
+        return out;
+    }
+
+    /** tbmja_fact_ben_map column of each depth: state, district, TU, PHI, village. */
+    private static final String[] SCREENED_MAP_COL = {"state_id", "district_id", "tu_id", "facility_id", "village_id"};
+
+    /**
+     * {@link #screenedByRow} on db_reporting's per-person facts (screening rows, mapping, address owners), for
+     * requests the pre-computed table cannot answer (a camp-status limit). Area and camp windows come from
+     * {@link com.iemr.tbmja.reporting.Reporting#mapWhere}, as in the TB indicators.
+     */
+    private Map<Integer, Long> screenedByRowFacts(int depth, Filters F, List<Map<String, Object>> rows) {
+        Map<String, Object> params = new LinkedHashMap<>();
+        String where = reporting.mapWhere(F, "m", params);
+        List<String> ph = new ArrayList<>();
+        int k = 0;
+        for (Map<String, Object> r : rows) {
+            params.put("rid" + k, r.get("id"));
+            ph.add(":rid" + k++);
+        }
+        String group = "m." + SCREENED_MAP_COL[depth];
+        String sql = "SELECT " + group + " rid, COUNT(DISTINCT sc.ben_reg_id) screened\n"
+                + "FROM " + reporting.table("tbmja_fact_tb_screen") + " sc\n"
+                + "JOIN " + reporting.table("tbmja_fact_ben_map") + " m ON m.ben_reg_id = sc.ben_reg_id\n"
+                + "WHERE (sc.sym_yes = 1 OR sc.asym_yes = 1)\n"
+                + "  AND " + group + " IN (" + String.join(",", ph) + ")\n"
+                + "  " + GeoService.dateSql("sc.visit_date", F) + "\n"
+                + "  " + where + "\n"
                 + "GROUP BY " + group;
         Map<Integer, Long> out = new java.util.HashMap<>();
         for (Map<String, Object> r : db.iemr(sql, params)) out.put(Num.i(r.get("rid")), Num.l(r.get("screened")));

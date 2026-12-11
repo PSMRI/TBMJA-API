@@ -37,6 +37,10 @@ public class BeneficiaryController extends BaseApiController {
      * DB-25 X-ray image viewer: one chest X-ray image or AI heatmap of this beneficiary, streamed from the
      * diagnostic-documents S3 bucket (key = tb_diagnostic_document.s3_path). 404 when the image is not this
      * beneficiary's or is not in S3 yet; 503 when S3 is not configured or cannot be read.
+     *
+     * <p>Access: by design, any signed-in user (valid JWT, enforced by JwtUserIdValidationFilter) may view any
+     * beneficiary's X-ray here, the same as the profile card. There is no per-user record scope on this route,
+     * unlike the Clinical Specialist {@code /case/{caseID}/documents/{documentID}} route, which is camp-scoped.</p>
      */
     @GetMapping({"/api/beneficiaries/{id}/documents/{docId}", "/api/dashboard/beneficiary/{id}/documents/{docId}"})
     public ResponseEntity<StreamingResponseBody> document(@PathVariable String id, @PathVariable long docId) {
@@ -131,6 +135,13 @@ public class BeneficiaryController extends BaseApiController {
         return com.iemr.tbmja.web.Export.file(format, "beneficiaries", cols, all);
     }
 
+    /**
+     * Profile card for both profile routes and their dashboard aliases.
+     *
+     * <p>Access: by design, any signed-in user (valid JWT, enforced by JwtUserIdValidationFilter) may view any
+     * beneficiary's profile card; there is no per-user record scope. This differs from the Clinical Specialist
+     * routes, which are limited to the doctor's linked camps.</p>
+     */
     private ResponseEntity<Object> profileView(HttpServletRequest req, String disease, String id) {
         return respond(req, () -> {
             Map<String, Object> card = diseases.get(disease).beneficiaryProfile(id);

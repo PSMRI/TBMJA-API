@@ -114,7 +114,8 @@ public class CampService {
         for (CampView v : campViews(F)) {
             if (wanted.contains(v.status())) {
                 Camp c = v.camp();
-                windows.add(new Filters.CampWindow(c.getVanId(), c.getStartDate().toString(), c.getEndDate().toString()));
+                windows.add(new Filters.CampWindow(c.getVanId(), c.getVillageId(), c.getStartDate().toString(),
+                        c.getEndDate().toString()));
             }
         }
         if (windows.size() > MAX_CAMP_WINDOWS) throw new ApiError(400, "too-many-camps");
@@ -428,7 +429,16 @@ public class CampService {
         Set<Integer> vans = new LinkedHashSet<>();
         for (CampView v : rows) vans.add(v.camp().getVanId());
         Map<Integer, String> byVan = sync == null ? Map.of() : sync.lastSyncByVan(vans);
-        Map<Integer, Map<String, Object>> fleet = sync == null ? Map.of() : sync.fleetByVan(vans);
+        // Fleet is optional: a failed Fleet read reports Fleet as unavailable, never fails the camp list
+        Map<Integer, Map<String, Object>> fleet;
+        String fleetError = null;
+        try {
+            fleet = sync == null ? Map.of() : sync.fleetByVan(vans);
+        } catch (RuntimeException err) {
+            com.iemr.tbmja.support.Log.warn("sync.fleet_failed", com.iemr.tbmja.support.Log.err(err));
+            fleet = Map.of();
+            fleetError = "Fleet data could not be read";
+        }
         int staleHours = sync == null ? 24 : sync.staleHours();
         LocalDateTime t = now.get();
 
@@ -480,6 +490,7 @@ public class CampService {
         summary.put("pendingRows", pending);
         summary.put("failedRows", failed);
         summary.put("fleetAvailable", !fleet.isEmpty());
+        if (fleetError != null) summary.put("fleetError", fleetError);
         summary.put("checkedAt", t.withNano(0).toString());
         return new SyncInfo(perCamp, summary);
     }

@@ -32,7 +32,8 @@ public class RequestIdFilter extends OncePerRequestFilter {
         if (reqId == null || reqId.isBlank()) reqId = UUID.randomUUID().toString().substring(0, 8);
         req.setAttribute(ATTR, reqId);
         res.setHeader("x-request-id", reqId);
-        String url = req.getRequestURI() + (req.getQueryString() != null ? "?" + req.getQueryString() : "");
+        // path only: the query string can hold personal data (a name searched in q), so it is never logged
+        String url = req.getRequestURI();
         MDC.put(Log.REQ, reqId);
         MDC.put(Log.METHOD, req.getMethod());
         MDC.put(Log.PATH, url);
