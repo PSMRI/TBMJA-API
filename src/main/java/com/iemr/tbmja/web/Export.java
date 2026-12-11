@@ -1,0 +1,158 @@
+package com.iemr.tbmja.web;
+
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+/**
+ * List export for DB-10: CSV (UTF-8 with BOM, so Excel shows Hindi names right) and .xlsx. The
+ * .xlsx is written as plain Office Open XML in a zip (one sheet, text cells), so no extra library
+ * is needed. Callers pass rows that are already masked; nothing here unmasks or adds fields.
+ */
+public final class Export {
+
+    /** One column: header text and the row key it reads. */
+    public record Column(String header, String key) { }
+
+    private Export() {
+    }
+
+    /** "csv", "xlsx" or null for a normal JSON response. Anything else is a 400. */
+    public static String format(String raw) {
+        if (raw == null || raw.isBlank() || raw.equalsIgnoreCase("json")) return null;
+        String f = raw.trim().toLowerCase(Locale.ROOT);
+        if (f.equals("csv") || f.equals("xlsx") || f.equals("excel")) return f.equals("excel") ? "xlsx" : f;
+        throw new PageSupport.ApiError(400, "bad-format");
+    }
+
+    public static ResponseEntity<Object> file(String format, String baseName, List<Column> cols, List<Map<String, Object>> rows) {
+        byte[] body = "csv".equals(format) ? csv(cols, rows) : xlsx(cols, rows);
+        String name = baseName + ("csv".equals(format) ? ".csv" : ".xlsx");
+        MediaType type = "csv".equals(format)
+                ? new MediaType("text", "csv", StandardCharsets.UTF_8)
+                : MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + name + "\"")
+                .contentType(type)
+                .body(body);
+    }
+
+    static byte[] csv(List<Column> cols, List<Map<String, Object>> rows) {
+        StringBuilder sb = new StringBuilder("﻿");
+        for (int i = 0; i < cols.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(csvCell(cols.get(i).header()));
+        }
+        sb.append("\r\n");
+        for (Map<String, Object> r : rows) {
+            for (int i = 0; i < cols.size(); i++) {
+                if (i > 0) sb.append(',');
+                sb.append(csvCell(text(r.get(cols.get(i).key()))));
+            }
+            sb.append("\r\n");
+        }
+        return sb.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static String csvCell(String v) {
+        String s = v == null ? "" : v;
+        // A leading = + - @ would run as a formula in Excel: prefix with an apostrophe.
+        if (!s.isEmpty() && "=+-@".indexOf(s.charAt(0)) >= 0 && !s.matches("-?\\d+(\\.\\d+)?")) s = "'" + s;
+        if (s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r")) {
+            s = "\"" + s.replace("\"", "\"\"") + "\"";
+        }
+        return s;
+    }
+
+    static byte[] xlsx(List<Column> cols, List<Map<String, Object>> rows) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(out)) {
+            put(zip, "[Content_Types].xml", """
+                    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                    <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                    <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                    <Default Extension="xml" ContentType="application/xml"/>
+                    <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+                    <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+                    </Types>""");
+            put(zip, "_rels/.rels", """
+                    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                    <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                    <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+                    </Relationships>""");
+            put(zip, "xl/workbook.xml", """
+                    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                    <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                    <sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets>
+                    </workbook>""");
+            put(zip, "xl/_rels/workbook.xml.rels", """
+                    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                    <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                    <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+                    </Relationships>""");
+            StringBuilder sheet = new StringBuilder(
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+                            + "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>");
+            int r = 1;
+            sheet.append("<row r=\"1\">");
+            for (Column c : cols) sheet.append(cell(c.header()));
+            sheet.append("</row>");
+            for (Map<String, Object> row : rows) {
+                r++;
+                sheet.append("<row r=\"").append(r).append("\">");
+                for (Column c : cols) sheet.append(cell(row.get(c.key())));
+                sheet.append("</row>");
+            }
+            sheet.append("</sheetData></worksheet>");
+            put(zip, "xl/worksheets/sheet1.xml", sheet.toString());
+        } catch (IOException e) {
+            throw new IllegalStateException("xlsx export", e);
+        }
+        return out.toByteArray();
+    }
+
+    /** Numbers as numbers, everything else as inline text. */
+    private static String cell(Object v) {
+        if (v instanceof Number n) return "<c><v>" + n + "</v></c>";
+        String s = text(v);
+        if (s.isEmpty()) return "<c/>";
+        return "<c t=\"inlineStr\"><is><t xml:space=\"preserve\">" + xml(s) + "</t></is></c>";
+    }
+
+    private static String xml(String s) {
+        StringBuilder b = new StringBuilder(s.length());
+        for (char ch : s.toCharArray()) {
+            switch (ch) {
+                case '&' -> b.append("&amp;");
+                case '<' -> b.append("&lt;");
+                case '>' -> b.append("&gt;");
+                case '"' -> b.append("&quot;");
+                default -> {
+                    if (ch >= 0x20 || ch == '\t' || ch == '\n' || ch == '\r') b.append(ch);
+                }
+            }
+        }
+        return b.toString();
+    }
+
+    private static String text(Object v) {
+        if (v == null) return "";
+        if (v instanceof Boolean b) return b ? "Yes" : "No";
+        return String.valueOf(v);
+    }
+
+    private static void put(ZipOutputStream zip, String name, String content) throws IOException {
+        zip.putNextEntry(new ZipEntry(name));
+        zip.write(content.getBytes(StandardCharsets.UTF_8));
+        zip.closeEntry();
+    }
+}

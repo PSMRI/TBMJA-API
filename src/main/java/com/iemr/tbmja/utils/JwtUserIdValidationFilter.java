@@ -28,6 +28,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
 import jakarta.servlet.Filter;
@@ -47,16 +48,21 @@ import jakarta.servlet.http.HttpServletResponse;
 @Component
 @Order(2)
 public class JwtUserIdValidationFilter implements Filter {
+	/** Request attribute holding the caller's m_user.UserID, set for every authenticated request. */
+	public static final String USER_ID_ATTRIBUTE = "userID";
+
 	private static final Logger logger = LoggerFactory.getLogger(JwtUserIdValidationFilter.class);
 
 	private final JwtAuthenticationUtil jwtAuthenticationUtil;
 	private final CookieUtil cookieUtil;
+	private final ErrorResponseWriter errorResponseWriter;
 	private final String allowedOrigins;
 
 	public JwtUserIdValidationFilter(JwtAuthenticationUtil jwtAuthenticationUtil, CookieUtil cookieUtil,
-			@Value("${cors.allowed-origins}") String allowedOrigins) {
+			ErrorResponseWriter errorResponseWriter, @Value("${cors.allowed-origins}") String allowedOrigins) {
 		this.jwtAuthenticationUtil = jwtAuthenticationUtil;
 		this.cookieUtil = cookieUtil;
+		this.errorResponseWriter = errorResponseWriter;
 		this.allowedOrigins = allowedOrigins;
 	}
 
@@ -87,14 +93,15 @@ public class JwtUserIdValidationFilter implements Filter {
 		String jwtToken = cookieUtil.getCookieValue(request, CookieUtil.JWT_COOKIE)
 				.orElse(request.getHeader(CookieUtil.JWT_COOKIE));
 		if (jwtToken == null || jwtToken.isEmpty()) {
-			response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "Unauthorized: missing token");
+			errorResponseWriter.write(request, response, HttpStatus.UNAUTHORIZED, "Please log in.");
 			return;
 		}
 		try {
-			jwtAuthenticationUtil.validateUserIdAndJwtToken(jwtToken);
+			request.setAttribute(USER_ID_ATTRIBUTE, jwtAuthenticationUtil.validateUserIdAndJwtToken(jwtToken));
 		} catch (Exception e) {
 			logger.warn("Rejected request to {}: {}", request.getRequestURI(), e.getMessage());
-			response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "Unauthorized: invalid token");
+			errorResponseWriter.write(request, response, HttpStatus.UNAUTHORIZED,
+					"Your session is invalid or has expired. Please log in again.");
 			return;
 		}
 		filterChain.doFilter(servletRequest, servletResponse);

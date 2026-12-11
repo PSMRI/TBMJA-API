@@ -28,29 +28,33 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
-
 import com.iemr.tbmja.service.health.HealthService;
-
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 
-/** Health check for load balancers and monitoring. Public (no JWT needed). */
+/**
+ * Health check for load balancers and monitoring, as in the other AMRIT services. Public (no JWT needed).
+ * 200 when MySQL and Redis are UP, else 503. {@code dashboard} says whether the nightly data is current; it does
+ * not change the HTTP code.
+ */
 @RestController
 @RequestMapping("/health")
-@Tag(name = "Health Check", description = "Status of MySQL and Redis")
+@Tag(name = "Health Check", description = "Status of MySQL, Redis and the dashboard data")
 public class HealthController {
 
-	private final HealthService healthService;
+    private final HealthService healthService;
 
-	public HealthController(HealthService healthService) {
-		this.healthService = healthService;
-	}
+    public HealthController(HealthService healthService) {
+        this.healthService = healthService;
+    }
 
-	@GetMapping
-	@Operation(summary = "Check infrastructure health", description = "200 when all services are UP, else 503")
-	public ResponseEntity<Map<String, Object>> checkHealth() {
-		Map<String, Object> health = healthService.checkHealth();
-		HttpStatus httpStatus = "UP".equals(health.get("status")) ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE;
-		return new ResponseEntity<>(health, httpStatus);
-	}
+    @GetMapping
+    @Operation(summary = "Check service health",
+            description = "200 when MySQL and Redis are UP, else 503; dashboard: DOWN when the nightly data is stale or the last refresh failed")
+    public ResponseEntity<Map<String, Object>> checkHealth() {
+        Map<String, Object> health = healthService.checkHealth();
+        HttpStatus httpStatus =
+                HealthService.UP.equals(health.get("status")) ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE;
+        return ResponseEntity.status(httpStatus).body(health);
+    }
 }

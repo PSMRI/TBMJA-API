@@ -1,0 +1,157 @@
+package com.iemr.tbmja.controller;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import com.iemr.tbmja.config.database.MysqlStatus;
+import com.iemr.tbmja.disease.DiseaseRegistry;
+import com.iemr.tbmja.disease.tb.TbDiseaseProgram;
+import com.iemr.tbmja.disease.tb.TbIndicatorService;
+import com.iemr.tbmja.disease.tb.TbScreeningService;
+import com.iemr.tbmja.disease.tb.TbVillageSummaryService;
+import com.iemr.tbmja.reporting.Reporting;
+import com.iemr.tbmja.service.CampService;
+import com.iemr.tbmja.service.CoverageService;
+import com.iemr.tbmja.service.DocumentStoreService;
+import com.iemr.tbmja.service.GeoService;
+import com.iemr.tbmja.service.SyncService;
+import com.iemr.tbmja.testsupport.FakeDb;
+import com.iemr.tbmja.web.PageSupport;
+
+/**
+ * Every dashboard URL through MockMvc, on the real controllers and services over a fake db: 200 with a JSON body
+ * for good requests, the error status and body for bad ones, 503 when MySQL is down.
+ */
+class DashboardEndpointsTest {
+
+    private final FakeDb fake = new FakeDb();
+    private final MysqlStatus mysql = mock(MysqlStatus.class);
+    private MockMvc mvc;
+
+    @BeforeEach
+    void setUp() {
+        when(mysql.isOk()).thenReturn(true);
+        when(mysql.snapshot()).thenReturn(Map.of("ok", false, "message", "MySQL is not reachable"));
+        Reporting reporting = fake.reporting();
+        GeoService geo = fake.geo();
+        SyncService sync = new SyncService(fake.db, FakeDb.cache(), 24, "db_iemr");
+        CampService camps = new CampService(fake.db, geo, FakeDb.cache(), sync, reporting);
+        CoverageService coverage = new CoverageService(fake.db, camps, FakeDb.cache(), reporting);
+        TbScreeningService tb = new TbScreeningService(fake.db, geo, FakeDb.cache(), reporting);
+        TbIndicatorService indicators = new TbIndicatorService(fake.db, geo, FakeDb.cache(), reporting);
+        TbVillageSummaryService village = new TbVillageSummaryService(fake.db, camps, tb);
+        DiseaseRegistry diseases = new DiseaseRegistry(List.of(new TbDiseaseProgram(tb, indicators, village)));
+        PageSupport pages = new PageSupport(geo, mysql, camps);
+        DocumentStoreService docs = new DocumentStoreService("", "", "", "");
+        mvc = MockMvcBuilders.standaloneSetup(
+                new DiseaseDashboardController(pages, diseases),
+                new BeneficiaryController(pages, diseases, tb, docs),
+                new GeoFilterController(pages, geo, coverage, camps),
+                new CampController(pages, camps, diseases, 85)).build();
+    }
+
+    private MockHttpServletResponse call(String url) throws Exception {
+        return mvc.perform(get(url)).andReturn().getResponse();
+    }
+
+    private static final String Q = "?from=2026-09-01&to=2026-11-30&state=5&district=151";
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"/api/diseases", "/api/dashboard/village-summary", "/api/dashboard/indicators",
+            "/api/dashboard/outcomes", "/api/dashboard/registrations", "/api/dashboard/households",
+            "/api/dashboard/coverage", "/api/dashboard/weekly", "/api/dashboard/analysis", "/api/dashboard/matrix",
+            "/api/dashboard/breakdown", "/api/dashboard/followup", "/api/dashboard/unscreened",
+            "/api/tb/dashboard/indicators", "/api/tb/dashboard/followup", "/api/tb/dashboard/matrix",
+            "/api/beneficiaries", "/api/tb/beneficiaries", "/api/dashboard/beneficiaries", "/api/beneficiaries/summary",
+            "/api/filters", "/api/filters/suggest", "/api/dashboard/geo", "/api/dashboard/geo/list", "/api/camps"})
+    void everyDashboardUrlAnswersWithJson(String url) throws Exception {
+        MockHttpServletResponse r = call(url + Q);
+        assertTrue(r.getStatus() == 200 || r.getStatus() == 400, url + " -> " + r.getStatus() + " " + r.getContentAsString());
+        assertTrue(r.getContentAsString().startsWith("{") || r.getContentAsString().startsWith("["), r.getContentAsString());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"/api/dashboard/registrations?detail=1&page=2", "/api/dashboard/households?detail=true",
+            "/api/dashboard/breakdown?level=tu", "/api/dashboard/breakdown?level=village",
+            "/api/dashboard/beneficiaries?group=F&outcome=cxr", "/api/dashboard/beneficiaries?outcome=noSputum",
+            "/api/beneficiaries?q=ram&page=2&size=50", "/api/filters/suggest?level=village&q=ra",
+            "/api/dashboard/geo/list?level=villages&status=active", "/api/dashboard/geo/list?level=districts&sort=id&pageSize=5",
+            "/api/dashboard/indicators?campStatus=ongoing"})
+    void urlsWithOptions(String url) throws Exception {
+        MockHttpServletResponse r = call(url);
+        assertTrue(r.getStatus() < 500, url + " -> " + r.getStatus() + " " + r.getContentAsString());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"/api/dashboard/geo/list?level=villages&format=csv", "/api/dashboard/geo/list?level=states&format=xlsx",
+            "/api/beneficiaries?format=csv", "/api/beneficiaries?format=xlsx"})
+    void exportsAreFiles(String url) throws Exception {
+        MockHttpServletResponse r = call(url);
+        assertEquals(200, r.getStatus(), r.getContentAsString());
+        assertTrue(r.getContentAsByteArray().length > 0);
+    }
+
+    @Test
+    void aBadLevelIsA400WithTheReason() throws Exception {
+        MockHttpServletResponse r = call("/api/dashboard/geo/list?level=planet");
+        assertEquals(400, r.getStatus());
+        assertTrue(r.getContentAsString().contains("bad-level"), r.getContentAsString());
+    }
+
+    @Test
+    void anUnknownDiseaseIs404() throws Exception {
+        MockHttpServletResponse r = call("/api/malaria/dashboard/indicators");
+        assertEquals(404, r.getStatus(), r.getContentAsString());
+    }
+
+    @Test
+    void beneficiaryProfile() throws Exception {
+        assertTrue(call("/api/beneficiaries/105100000000031582").getStatus() < 500);
+        assertTrue(call("/api/dashboard/beneficiary/105100000000031582").getStatus() < 500);
+        assertTrue(call("/api/tb/dashboard/beneficiary/105100000000031582").getStatus() < 500);
+    }
+
+    @Test
+    void documentsWithoutAStoreAreNotServed() throws Exception {
+        MockHttpServletResponse r = call("/api/beneficiaries/105100000000031582/documents/9");
+        assertTrue(r.getStatus() >= 400, String.valueOf(r.getStatus()));
+    }
+
+    @Test
+    void mysqlDownIs503WithTheStatus() throws Exception {
+        when(mysql.isOk()).thenReturn(false);
+        MockHttpServletResponse r = call("/api/dashboard/indicators");
+        assertEquals(503, r.getStatus());
+        assertTrue(r.getContentAsString().contains("mysql-disconnected"), r.getContentAsString());
+    }
+
+    @Test
+    void reportingNotReadyIs503() throws Exception {
+        fake.reportingAsOf = null;
+        setUp();
+        MockHttpServletResponse r = call("/api/dashboard/indicators" + Q);
+        assertEquals(503, r.getStatus(), r.getContentAsString());
+    }
+
+    @Test
+    void aFailingQueryIs500WithoutDetails() throws Exception {
+        fake.rows = sql -> { throw new IllegalStateException("secret table name"); };
+        MockHttpServletResponse r = call("/api/dashboard/matrix" + Q);
+        assertTrue(r.getStatus() >= 500, String.valueOf(r.getStatus()));
+        assertTrue(!r.getContentAsString().contains("secret table name"), r.getContentAsString());
+    }
+}

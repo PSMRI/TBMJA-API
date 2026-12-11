@@ -1,0 +1,867 @@
+package com.iemr.tbmja.disease.tb;
+
+import com.iemr.tbmja.support.IdentityKeys;
+import com.iemr.tbmja.dto.Filters;
+import com.iemr.tbmja.dto.SqlPart;
+import com.iemr.tbmja.reporting.Reporting;
+import com.iemr.tbmja.repository.NativeQueryRepository;
+import com.iemr.tbmja.service.CampService;
+import com.iemr.tbmja.service.GeoService;
+import com.iemr.tbmja.support.DashCache;
+import com.iemr.tbmja.support.Num;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The TB cascade indicators from "Logic and Formulas.xlsx" (screening -> diagnosis -> treatment
+ * -> DR-TB), counted per person over the AMRIT STOP-TB tables (columns as mapped by FLW-API):
+ * <ul>
+ *   <li>{@code sr} = db_iemr.tb_screening (ben_reg_id, visit_date, sympotomatic, asymptomatic, history_check, deleted)</li>
+ *   <li>{@code sp} = db_iemr.tb_suspected (benRegID, chest_xray_result, sputum_test_result, mdr_rif_result, is_drtb_confirmed)</li>
+ *   <li>{@code cs} = db_iemr.tb_confirmed_cases (benRegID, treatment_start_date)</li>
+ * </ul>
+ * <p>People = those with a TB screening row in the period (sr.visit_date) whose permanent address
+ * village (i_beneficiaryaddress.PermVillageId, a Nikshay village id) is inside the selected area.
+ * A person has several suspected / treatment rows over follow-ups, so each flag is "any row of the
+ * person": per-row conditions of the sheet that use one table only (e.g. 4.0) stay on one row.</p>
+ */
+@Service
+public class TbIndicatorService {
+
+    /** One indicator of the sheet: code, name, logic as written in the sheet, SQL sum (null = no logic yet). */
+    public record Indicator(String code, String name, String logic, String sql) { }
+
+    public static final List<Indicator> INDICATORS = List.of(
+            new Indicator("1.0", "Number of people screened for TB",
+                    "sr.sympotomatic = 'Yes' OR sr.asymptomatic = 'Yes'", "p.sym OR p.asym"),
+            new Indicator("1.1", "Number of people screened with CXR",
+                    "sp.chest_xray_result IS NOT NULL", "s.cxr"),
+            new Indicator("1.2", "Number of people with presumptive TB",
+                    "sr.sympotomatic = 'Yes' OR chest_xray_result IN ('TB Presumptive','Positive')", "p.sym OR s.xpres"),
+            new Indicator("1.3", "Presumptive TB identified on CXR abnormality without symptoms",
+                    "sr.asymptomatic = 'Yes' AND sp.chest_xray_result IN ('TB Presumptive','Positive')", "p.asym AND s.xpres"),
+            new Indicator("1.4", "Number of people with presumptive TB received diagnostic testing",
+                    "sp.sputum_test_result IS NOT NULL", "s.tested"),
+            new Indicator("1.5", "Among those tested (1.4), number received a rapid molecular diagnostic",
+                    "sp.sputum_test_result IS NOT NULL", "s.tested"),
+            new Indicator("2.0", "Number of people detected with TB",
+                    "sp.sputum_test_result = 'TB Positive'", "s.pos"),
+            new Indicator("2.1", "TB diagnosed out of presumptive identified only on x-ray (asymptomatic TB)",
+                    "sr.asymptomatic = 'Yes' AND sp.chest_xray_result IN ('TB Presumptive','Positive') AND sp.sputum_test_result = 'TB Positive'",
+                    "p.asym AND s.xpres AND s.pos"),
+            new Indicator("2.2", "Number of bacteriologically confirmed pulmonary TB",
+                    "sp.sputum_test_result = 'TB Positive'", "s.pos"),
+            new Indicator("3.0", "Number of bacteriologically confirmed TB started on treatment",
+                    "sp.sputum_test_result = 'TB Positive' AND cs.treatment_start_date IS NOT NULL", "s.pos AND c.tx"),
+            new Indicator("3.1", "Number of bacteriologically negative (clinical TB) started on treatment", "-", null),
+            new Indicator("3.2", "Number of extrapulmonary TB started on treatment", "-", null),
+            new Indicator("3.3", "Number of all forms of TB cases started treatment", "3.0 + 3.1 + 3.2", null),
+            new Indicator("3.4", "Number of new and relapse TB started on treatment",
+                    "sr.history_check = '1' AND sp.sputum_test_result = 'TB Positive' AND cs.treatment_start_date IS NOT NULL",
+                    "p.hist AND s.pos AND c.tx"),
+            new Indicator("4.0", "Number of bact positive pulmonary TB diagnosed (2.2) that received resistance testing for Rifampicin",
+                    "sp.sputum_test_result = 'TB Positive' AND sp.mdr_rif_result IS NOT NULL", "s.rif"),
+            new Indicator("4.1", "RR/MDR-TB diagnosed", "sp.is_drtb_confirmed = 1", "s.drtb"),
+            new Indicator("5.0", "RR/MDR TB started on treatment",
+                    "sp.is_drtb_confirmed = 1 AND cs.treatment_start_date IS NOT NULL", "s.drtb AND c.tx"));
+
+    private final NativeQueryRepository db;
+    private final GeoService geo;
+    private final DashCache cache;
+    private final Reporting reporting;
+    private final java.util.function.Supplier<java.time.LocalDate> today;
+
+    public TbIndicatorService(NativeQueryRepository db, GeoService geo, DashCache cache) {
+        this(db, geo, cache, Reporting.off());
+    }
+
+    @Autowired
+    public TbIndicatorService(NativeQueryRepository db, GeoService geo, DashCache cache, Reporting reporting) {
+        this(db, geo, cache, reporting, () -> java.time.LocalDate.now(com.iemr.tbmja.support.Fmt.IST));
+    }
+
+    TbIndicatorService(NativeQueryRepository db, GeoService geo, DashCache cache, Reporting reporting,
+                       java.util.function.Supplier<java.time.LocalDate> today) {
+        this.db = db;
+        this.geo = geo;
+        this.cache = cache;
+        this.reporting = reporting;
+        this.today = today;
+    }
+
+    /**
+     * Raw counts, one per indicator with logic: keys "people", "i1_0", "i1_1" ... "i5_0" (code with
+     * '.' -> '_'). Shared by {@link #indicators} and the screening outcomes tiles. Read from db_reporting
+     * when it is ready (then "reportingAsOf" is set), else from the live tables.
+     */
+    public Map<String, Object> counts(Filters F) {
+        return cache.filterMap("tb:indicators", F, () -> {
+            Map<String, Object> fast = reporting.attempt("tb.indicators", () -> {
+                String asOf = reporting.asOf();
+                Map<String, Object> params = new LinkedHashMap<>();
+                String agg = aggSql(F, params);
+                if (agg == null) params.clear();
+                List<Map<String, Object>> rows = db.iemr(agg != null ? agg : reportingSql(F, params), params);
+                Map<String, Object> row = rows.isEmpty() ? new LinkedHashMap<>() : new LinkedHashMap<>(rows.get(0));
+                row.put("reportingAsOf", asOf);
+                return row;
+            });
+            if (fast != null) return fast;
+            return NativeQueryRepository.checked("tb.indicators", () -> {
+                Map<String, Object> params = new LinkedHashMap<>();
+                List<Map<String, Object>> rows = db.iemr(sql(F, params), params);
+                return rows.isEmpty() ? new LinkedHashMap<String, Object>() : rows.get(0);
+            });
+        });
+    }
+
+    /**
+     * The sub-rows of every indicator: code suffix, name, group, and the condition on one breakdown row (sex = M / F /
+     * T / U, age = Y for 15 years or less, O for over 15, U for no birth date). Every screening is done at a community
+     * camp, so "At community level" is the whole indicator.
+     */
+    record Sub(String suffix, String name, String group, String col, String val) { }
+
+    static final List<Sub> SUBS = List.of(
+            new Sub("1", "Male", "sex", "sex", "M"),
+            new Sub("2", "Female", "sex", "sex", "F"),
+            new Sub("3", "≤15 years", "age", "age", "Y"),
+            new Sub("4", ">15 years", "age", "age", "O"),
+            new Sub("5", "At community level", "setting", null, null),
+            new Sub("6", "Transgender", "sex", "sex", "T"),
+            new Sub("7", "Sex not recorded", "sex", "sex", "U"),
+            new Sub("8", "Age not recorded", "age", "age", "U"));
+
+    /** Month key of breakdown rows whose person has no screening date (only possible with no date range). */
+    static final String NO_MONTH = "unknown";
+
+    /** GET /api/tb/dashboard/indicators */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> indicators(Filters F) {
+        Map<String, Object> data = countsAndBreakdown(F);
+        Map<String, Object> counts = data.get("counts") instanceof Map<?, ?> c ? (Map<String, Object>) c : Map.of();
+        List<Map<String, Object>> groups = data.get("rows") instanceof List<?> l ? (List<Map<String, Object>>) l : List.of();
+        List<String> months = months(F, groups);
+        List<Map<String, Object>> out = new ArrayList<>();
+        Map<String, Object> monthly30 = null;
+        List<Map<String, Object>> breakdown30 = null;
+        Long sum33 = 0L;
+        for (Indicator ind : INDICATORS) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("code", ind.code());
+            m.put("name", ind.name());
+            m.put("logic", ind.logic());
+            Long value;
+            if (ind.code().equals("3.3")) {
+                value = sum33;
+                m.put("value", value);
+                m.put("available", true);
+                m.put("partial", true);
+                m.put("note", "3.1 and 3.2 have no logic yet, so this is 3.0 only");
+                m.put("monthly", monthly30);
+                m.put("breakdown", recode(breakdown30, "3.0", "3.3"));
+            } else if (ind.sql() == null) {
+                m.put("value", null);
+                m.put("available", false);
+                m.put("note", "No logic defined in the sheet");
+                m.put("monthly", null);
+                m.put("breakdown", null);
+            } else {
+                value = Num.l(counts.get(key(ind.code())));
+                m.put("value", value);
+                m.put("available", true);
+                Map<String, Object> monthly = monthly(groups, months, key(ind.code()), null);
+                List<Map<String, Object>> breakdown = breakdown(groups, months, ind.code());
+                m.put("monthly", monthly);
+                m.put("breakdown", breakdown);
+                if (ind.code().equals("3.0")) {
+                    sum33 = value;
+                    monthly30 = monthly;
+                    breakdown30 = breakdown;
+                }
+            }
+            // no FCSDS targets are recorded anywhere yet
+            m.put("target", null);
+            m.put("expectedToday", null);
+            out.add(m);
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("period", CampService.period(F));
+        body.put("people", Num.l(counts.get("people")));
+        body.put("reportingAsOf", counts.get("reportingAsOf"));
+        body.put("quarter", quarter(F, today.get()));
+        body.put("indicators", out);
+        return body;
+    }
+
+    /**
+     * The calendar quarter (Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec) holding the selected end date, else today: its
+     * days, and the days of it passed up to today (start and today both counted; all of a past quarter, 0 of a
+     * future one).
+     */
+    static Map<String, Object> quarter(Filters F, java.time.LocalDate today) {
+        java.time.LocalDate at = F.to.isEmpty() ? today : java.time.LocalDate.parse(F.to);
+        java.time.LocalDate start = at.withMonth(((at.getMonthValue() - 1) / 3) * 3 + 1).withDayOfMonth(1);
+        java.time.LocalDate end = start.plusMonths(3).minusDays(1);
+        long days = java.time.temporal.ChronoUnit.DAYS.between(start, end) + 1;
+        long elapsed = today.isBefore(start) ? 0
+                : Math.min(days, java.time.temporal.ChronoUnit.DAYS.between(start, today) + 1);
+        Map<String, Object> q = new LinkedHashMap<>();
+        q.put("from", start.toString());
+        q.put("to", end.toString());
+        q.put("daysElapsed", elapsed);
+        q.put("daysInQuarter", days);
+        return q;
+    }
+
+    // ------------------------------------------------------------------ breakdown by area
+
+    /** Area levels from the top: request name, db_reporting map column, live column over v / f / t / d, master table. */
+    record AreaLevel(String key, String mapCol, String liveCol, String table, String idCol, String nameCol) { }
+
+    static final List<AreaLevel> AREA_LEVELS = List.of(
+            new AreaLevel("state", "state_id", "d.NikshayStateID", "m_nikshay_state", "NikshayStateID", "StateName"),
+            new AreaLevel("district", "district_id", "t.NikshayDistrictID", "m_nikshay_district", "NikshayDistrictID", "DistrictName"),
+            new AreaLevel("tu", "tu_id", "f.NikshayTUID", "m_nikshay_tu", "NikshayTUID", "TUName"),
+            new AreaLevel("facility", "facility_id", "v.NikshayFacilityID", "m_nikshay_facility", "NikshayFacilityID", "FacilityName"),
+            new AreaLevel("village", "village_id", "v.NikshayVillageID", "m_nikshay_village", "NikshayVillageID", "VillageName"));
+
+    /**
+     * The level of the rows: the one asked for, else one step below the deepest area picked (a village shows
+     * itself). 400 for an unknown level.
+     */
+    static AreaLevel areaLevel(Filters F, String level) {
+        if (level != null && !level.isBlank()) {
+            for (AreaLevel l : AREA_LEVELS) if (l.key().equalsIgnoreCase(level.trim())) return l;
+            throw new com.iemr.tbmja.web.PageSupport.ApiError(400, "bad-level");
+        }
+        String[] picked = {F.state, F.district, F.tu, F.facility, F.village};
+        int deepest = -1;
+        for (int i = 0; i < picked.length; i++) if (!picked[i].isEmpty()) deepest = i;
+        return AREA_LEVELS.get(Math.min(deepest + 1, AREA_LEVELS.size() - 1));
+    }
+
+    /**
+     * Per area: COUNT(*) enumerated and the screened / presumptive / detected / treated people over g, p, s, c, and of
+     * the people screened in the period those with a chest X-ray result (1.1), an abnormal X-ray, sputum collected
+     * (the outcome tile) and a sputum / NAAT result (1.4).
+     */
+    private static final String AREA_SUMS = areaSums();
+
+    private static String areaSums() {
+        return "SELECT g.id,\n"
+                + "       COUNT(*) enumerated,\n"
+                + "       COALESCE(SUM(p.sym = 1 OR p.asym = 1), 0) screened,\n"
+                + "       COALESCE(SUM(p.ben IS NOT NULL AND (p.sym = 1 OR s.xpres = 1)), 0) presumptive,\n"
+                + "       COALESCE(SUM(p.ben IS NOT NULL AND s.pos = 1), 0) detected,\n"
+                + "       COALESCE(SUM(p.ben IS NOT NULL AND s.pos = 1 AND c.tx = 1), 0) treated,\n"
+                + "       COALESCE(SUM(p.ben IS NOT NULL AND s.cxr = 1), 0) cxrDone,\n"
+                + "       COALESCE(SUM(p.ben IS NOT NULL AND s.xabn = 1), 0) abnormalCxr,\n"
+                + "       COALESCE(SUM(p.ben IS NOT NULL AND s.sputc = 1), 0) sputum,\n"
+                + "       COALESCE(SUM(p.ben IS NOT NULL AND s.tested = 1), 0) naatTested\n";
+    }
+
+    /**
+     * GET /api/dashboard/breakdown: one row per area of the level, of the people registered in the selected area
+     * (enumerated) and, of them, the ones screened (1.0), presumptive (1.2), detected (2.0) and treated (3.0) in
+     * the period. coverage = screened / enumerated x 100; yieldPerLakh = detected / screened x 100,000.
+     */
+    public Map<String, Object> breakdown(Filters F, String levelRaw) {
+        AreaLevel level = areaLevel(F, levelRaw);
+        Map<String, Object> wrapped = cache.filterMap("tb:breakdown:" + level.key(), F, () -> {
+            List<Map<String, Object>> fast = reporting.attempt("tb.breakdown", () -> {
+                Map<String, Object> params = new LinkedHashMap<>();
+                return db.iemr(areaReportingSql(F, level, params), params);
+            });
+            List<Map<String, Object>> rows = fast != null ? fast : NativeQueryRepository.checked("tb.breakdown", () -> {
+                Map<String, Object> params = new LinkedHashMap<>();
+                return db.iemr(areaSql(F, level, params), params);
+            });
+            Map<String, String> names = areaNames(level, rows);
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (Map<String, Object> r : rows) {
+                Object id = r.get("id");
+                if (id == null) continue;   // address village not in the Nikshay masters
+                out.add(areaRow(String.valueOf(Num.l(id)), names.get(String.valueOf(Num.l(id))), r));
+            }
+            out.sort((a, b) -> Long.compare(Num.l(b.get("screened")), Num.l(a.get("screened"))));
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("rows", out);
+            return m;
+        });
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("level", level.key());
+        body.put("period", CampService.period(F));
+        body.put("rows", wrapped == null ? List.of() : wrapped.get("rows"));
+        return body;
+    }
+
+    static Map<String, Object> areaRow(String id, String name, Map<String, Object> r) {
+        long enumerated = Num.l(r.get("enumerated"));
+        long screened = Num.l(r.get("screened"));
+        long detected = Num.l(r.get("detected"));
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", id);
+        m.put("name", name);
+        m.put("screened", screened);
+        m.put("enumerated", enumerated);
+        m.put("coverage", enumerated == 0 ? null : Math.round(screened * 1000.0 / enumerated) / 10.0);
+        m.put("presumptive", Num.l(r.get("presumptive")));
+        m.put("detected", detected);
+        m.put("treated", Num.l(r.get("treated")));
+        for (String k : List.of("cxrDone", "abnormalCxr", "sputum", "naatTested")) m.put(k, Num.l(r.get(k)));
+        m.put("yieldPerLakh", screened == 0 ? null : Math.round(detected * 1_000_000.0 / screened) / 10.0);
+        return m;
+    }
+
+    /** Area names from the Nikshay master of the level. */
+    private Map<String, String> areaNames(AreaLevel level, List<Map<String, Object>> rows) {
+        List<Long> ids = new ArrayList<>();
+        for (Map<String, Object> r : rows) if (r.get("id") != null) ids.add(Num.l(r.get("id")));
+        Map<String, String> out = new LinkedHashMap<>();
+        for (int i = 0; i < ids.size(); i += 1000) {
+            List<Long> part = ids.subList(i, Math.min(ids.size(), i + 1000));
+            String sql = "SELECT " + level.idCol() + " id, MAX(" + level.nameCol() + ") name FROM " + db.iemrDb() + "." + level.table()
+                    + "\nWHERE " + level.idCol() + " IN (:ids) GROUP BY " + level.idCol();
+            for (Map<String, Object> r : db.iemr(sql, Map.of("ids", part))) {
+                out.put(String.valueOf(Num.l(r.get("id"))), r.get("name") == null ? null : String.valueOf(r.get("name")));
+            }
+        }
+        return out;
+    }
+
+    /** {@link #breakdown} on db_reporting: each person's area from their mapping row (tbmja_fact_ben_map). */
+    String areaReportingSql(Filters F, AreaLevel level, Map<String, Object> params) {
+        String where = reporting.mapWhere(F, "m", params);
+        return AREA_SUMS
+                + "FROM (\n"
+                + "  SELECT m.ben_reg_id ben, MAX(m." + level.mapCol() + ") id\n"
+                + "  FROM " + reporting.table("tbmja_fact_ben_map") + " m\n"
+                + "  WHERE 1 = 1 " + where + "\n"
+                + "  GROUP BY m.ben_reg_id\n"
+                + ") g\n"
+                + "LEFT JOIN (\n"
+                + "  SELECT sc.ben_reg_id ben, MAX(sc.sym_yes) sym, MAX(sc.asym_yes) asym\n"
+                + "  FROM " + reporting.table("tbmja_fact_tb_screen") + " sc\n"
+                + "  WHERE 1 = 1 " + GeoService.dateSql("sc.visit_date", F) + "\n"
+                + "  GROUP BY sc.ben_reg_id\n"
+                + ") p ON p.ben = g.ben\n"
+                + "LEFT JOIN " + reporting.table("tbmja_fact_ben") + " s ON s.ben_reg_id = g.ben\n"
+                + "LEFT JOIN " + reporting.table("tbmja_fact_ben") + " c ON c.ben_reg_id = g.ben\n"
+                + "GROUP BY g.id";
+    }
+
+    /** {@link #breakdown} on the live tables: each person's area from their address village up the Nikshay masters. */
+    String areaSql(Filters F, AreaLevel level, Map<String, Object> params) {
+        String I = db.iemrDb();
+        String D = db.identityDb();
+        SqlPart place = geo.permFilterSql(F, "ad");
+        params.putAll(place.params());
+        return AREA_SUMS
+                + "FROM (\n"
+                + "  SELECT mp.BenRegId ben, MAX(" + level.liveCol() + ") id\n"
+                + "  FROM " + D + ".i_beneficiarymapping mp\n"
+                + "  JOIN " + D + ".i_beneficiaryaddress ad ON " + IdentityKeys.address(D, "ad", "mp") + " AND ad.Deleted = 0\n"
+                + "  LEFT JOIN " + I + ".m_nikshay_village v ON v.NikshayVillageID = ad.PermVillageId\n"
+                + "  LEFT JOIN " + I + ".m_nikshay_facility f ON f.NikshayFacilityID = v.NikshayFacilityID\n"
+                + "  LEFT JOIN " + I + ".m_nikshay_tu t ON t.NikshayTUID = f.NikshayTUID\n"
+                + "  LEFT JOIN " + I + ".m_nikshay_district d ON d.NikshayDistrictID = t.NikshayDistrictID\n"
+                + "  WHERE mp.Deleted = 0 AND mp.BenRegId IS NOT NULL\n"
+                + "    " + place.sql() + "\n"
+                + "  GROUP BY mp.BenRegId\n"
+                + ") g\n"
+                + "LEFT JOIN (\n"
+                + "  SELECT sr.ben_reg_id ben, MAX(sr.sympotomatic = 'Yes') sym, MAX(sr.asymptomatic = 'Yes') asym\n"
+                + "  FROM " + I + ".tb_screening sr\n"
+                + "  WHERE (sr.deleted = 0 OR sr.deleted IS NULL) AND sr.ben_reg_id IS NOT NULL\n"
+                + "    " + GeoService.dateSql("sr.visit_date", F) + "\n"
+                + "  GROUP BY sr.ben_reg_id\n"
+                + ") p ON p.ben = g.ben\n"
+                + "LEFT JOIN (\n"
+                + "  SELECT sp.benRegID ben,\n"
+                + "         MAX(sp.chest_xray_result IN ('TB Presumptive', 'Positive')) xpres,\n"
+                + "         MAX(sp.sputum_test_result = 'TB Positive') pos,\n"
+                + "         MAX(sp.chest_xray_result IS NOT NULL) cxr,\n"
+                + "         COALESCE(MAX(" + Reporting.abnormalCxr("sp.chest_xray_result") + "), 0) xabn,\n"
+                + "         MAX(sp.is_sputum_collected = 1) sputc,\n"
+                + "         MAX(sp.sputum_test_result IS NOT NULL) tested\n"
+                + "  FROM " + I + ".tb_suspected sp\n"
+                + "  WHERE sp.benRegID IS NOT NULL\n"
+                + "  GROUP BY sp.benRegID\n"
+                + ") s ON s.ben = g.ben\n"
+                + "LEFT JOIN (\n"
+                + "  SELECT cs.benRegID ben, MAX(cs.treatment_start_date IS NOT NULL) tx\n"
+                + "  FROM " + I + ".tb_confirmed_cases cs\n"
+                + "  WHERE cs.benRegID IS NOT NULL\n"
+                + "  GROUP BY cs.benRegID\n"
+                + ") c ON c.ben = g.ben\n"
+                + "GROUP BY g.id";
+    }
+
+    /**
+     * Camp villages (Nikshay village ids) whose coverage in the selected area and dates is below the threshold:
+     * people screened / people registered in the village x 100. A village with nobody registered is not counted.
+     */
+    public long mopUpVillages(Filters F, java.util.Set<Integer> villages, int threshold) {
+        if (villages == null || villages.isEmpty()) return 0;
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) breakdown(F, "village").get("rows");
+        long n = 0;
+        for (Map<String, Object> r : rows) {
+            Object cov = r.get("coverage");
+            if (cov == null) continue;
+            Integer id;
+            try {
+                id = Integer.valueOf(String.valueOf(r.get("id")));
+            } catch (NumberFormatException e) {
+                continue;
+            }
+            if (villages.contains(id) && Num.d(cov) < threshold) n++;
+        }
+        return n;
+    }
+
+    /**
+     * People with a screening visit in the period (the indicators' people) who have any tb_suspected row with
+     * is_sputum_collected = 1. From db_reporting when it is ready, else live.
+     */
+    // ------------------------------------------------------------------ follow-up lists
+
+    /**
+     * A follow-up list: people screened in the period who are stuck at a step of the cascade. {@code key} is the
+     * beneficiary list's outcome that lists them; {@code agg} counts them on tbmja_agg_screen_day (as {@link #AGG})
+     * and {@code person} on {@link #reportingSql}'s per-person rows (p, s = tbmja_fact_ben).
+     */
+    public record Gap(String key, String label, String rule, String agg, String person) { }
+
+    /** Presumptive TB (1.2) on tbmja_agg_screen_day, as {@link #AGG}. */
+    private static final String PRESUMPTIVE_AGG = "((a.kind = 0 AND a.xpres = 1) OR (a.kind = 1 AND a.xpres = 0))";
+
+    public static final List<Gap> GAPS = List.of(
+            new Gap("noSputum", "Presumptive TB, sputum not collected",
+                    "Presumptive TB (1.2) with no record of a sputum sample: sputum collected, a sputum submission or"
+                            + " collection date, or a sputum / Truenat result.",
+                    PRESUMPTIVE_AGG + " AND a.sput = 0", "(p.sym OR s.xpres) AND s.sput = 0"),
+            new Gap("noCxr", "Presumptive TB, chest X-ray not done",
+                    "Presumptive TB (1.2) with no record of a chest X-ray: X-ray done or an X-ray result.",
+                    PRESUMPTIVE_AGG + " AND a.cxrd = 0", "(p.sym OR s.xpres) AND s.cxrd = 0"),
+            new Gap("noNaat", "Sputum collected, NAAT result not recorded",
+                    "People with a record of a sputum sample but no sputum / Truenat (NAAT) result.",
+                    "a.kind = 0 AND a.sput = 1 AND a.naat = 0", "s.sput = 1 AND s.naat = 0"),
+            new Gap("noDrtbTx", "RR/MDR-TB not started on DR-TB treatment",
+                    "RR/MDR-TB diagnosed (4.1) with no treatment start date: 4.1 less 5.0.",
+                    "a.kind = 0 AND a.drtb = 1 AND a.tx = 0", "s.drtb = 1 AND s.tx = 0"));
+
+    /**
+     * GET /api/tb/dashboard/followup: each follow-up list with its count for the scope, area and dates (people
+     * screened in the period, as the indicators). Read from db_reporting only.
+     */
+    public Map<String, Object> gapCounts(Filters F) {
+        Map<String, Object> counts = cache.filterMap("tb:gaps", F, () -> {
+            Map<String, Object> fast = reporting.attempt("tb.gaps", () -> {
+                Map<String, Object> params = new LinkedHashMap<>();
+                String sql = gapAggSql(F, params);
+                if (sql == null) {
+                    params.clear();
+                    sql = gapReportingSql(F, params);
+                }
+                List<Map<String, Object>> rows = db.iemr(sql, params);
+                Map<String, Object> row = rows.isEmpty() ? new LinkedHashMap<>() : new LinkedHashMap<>(rows.get(0));
+                row.put("reportingAsOf", reporting.asOf());
+                return row;
+            });
+            if (fast == null) throw new com.iemr.tbmja.web.PageSupport.ApiError(503, "reporting-not-ready");
+            return fast;
+        });
+        List<Map<String, Object>> lists = new ArrayList<>();
+        for (Gap g : GAPS) {
+            Map<String, Object> one = new LinkedHashMap<>();
+            one.put("key", g.key());
+            one.put("label", g.label());
+            one.put("count", Num.l(counts.get(g.key())));
+            one.put("rule", g.rule());
+            one.put("listOutcome", g.key());
+            lists.add(one);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("lists", lists);
+        out.put("reportingAsOf", counts.get("reportingAsOf"));
+        return out;
+    }
+
+    /** {@link #gapCounts} as sums over tbmja_agg_screen_day; null when F needs the per-person tables. */
+    String gapAggSql(Filters F, Map<String, Object> params) {
+        String where = reporting.aggWhere(F, "a", params);
+        if (where == null) return null;
+        List<String> sums = new ArrayList<>();
+        for (Gap g : GAPS) sums.add("COALESCE(SUM(CASE WHEN " + g.agg() + " THEN a.people END), 0) " + g.key());
+        return "SELECT " + String.join(",\n       ", sums) + "\n"
+                + "FROM " + reporting.table("tbmja_agg_screen_day") + " a\n"
+                + "WHERE " + firstInRange("a", F) + " " + where;
+    }
+
+    /** {@link #gapCounts} over the per-person rows of {@link #reportingSql}. */
+    String gapReportingSql(Filters F, Map<String, Object> params) {
+        List<String> sums = new ArrayList<>();
+        for (Gap g : GAPS) sums.add("COALESCE(SUM(" + g.person() + "), 0) " + g.key());
+        return "SELECT " + String.join(",\n       ", sums) + "\n" + reportingSql(F, params).substring(sumsSql().length());
+    }
+
+    public long sputumCollected(Filters F) {
+        Map<String, Object> row = cache.filterMap("tb:sputumCollected", F, () -> {
+            Map<String, Object> fast = reporting.attempt("tb.sputumCollected", () -> {
+                Map<String, Object> params = new LinkedHashMap<>();
+                List<Map<String, Object>> rows = db.iemr(sputumReportingSql(F, params), params);
+                return rows.isEmpty() ? new LinkedHashMap<String, Object>() : new LinkedHashMap<>(rows.get(0));
+            });
+            if (fast != null) return fast;
+            return NativeQueryRepository.checked("tb.sputumCollected", () -> {
+                Map<String, Object> params = new LinkedHashMap<>();
+                List<Map<String, Object>> rows = db.iemr(sputumSql(F, params), params);
+                return rows.isEmpty() ? new LinkedHashMap<String, Object>() : new LinkedHashMap<>(rows.get(0));
+            });
+        });
+        return Num.l(row == null ? null : row.get("n"));
+    }
+
+    String sputumReportingSql(Filters F, Map<String, Object> params) {
+        String where = reporting.mapWhere(F, "m", params);
+        return "SELECT COUNT(*) n\n"
+                + "FROM (\n"
+                + "  SELECT sc.ben_reg_id ben\n"
+                + "  FROM " + reporting.table("tbmja_fact_tb_screen") + " sc\n"
+                + "  WHERE EXISTS (SELECT 1 FROM " + reporting.table("tbmja_fact_ben_map") + " m\n"
+                + "                WHERE m.ben_reg_id = sc.ben_reg_id " + where + ")\n"
+                + "    " + GeoService.dateSql("sc.visit_date", F) + "\n"
+                + "  GROUP BY sc.ben_reg_id\n"
+                + ") p\n"
+                + "WHERE EXISTS (SELECT 1 FROM " + reporting.table("tbmja_fact_tb_suspected") + " sp\n"
+                + "              WHERE sp.benRegID = p.ben AND sp.is_sputum_collected = 1)";
+    }
+
+    String sputumSql(Filters F, Map<String, Object> params) {
+        String I = db.iemrDb();
+        String D = db.identityDb();
+        SqlPart place = geo.permFilterSql(F, "ad");
+        params.putAll(place.params());
+        return "SELECT COUNT(*) n\n"
+                + "FROM (\n"
+                + "  SELECT sr.ben_reg_id ben\n"
+                + "  FROM " + I + ".tb_screening sr\n"
+                + "  JOIN " + D + ".i_beneficiarymapping mp ON mp.BenRegId = sr.ben_reg_id AND mp.Deleted = 0\n"
+                + "  JOIN " + D + ".i_beneficiaryaddress ad ON " + IdentityKeys.address(D, "ad", "mp") + " AND ad.Deleted = 0\n"
+                + "  WHERE (sr.deleted = 0 OR sr.deleted IS NULL) AND sr.ben_reg_id IS NOT NULL\n"
+                + "    " + GeoService.dateSql("sr.visit_date", F) + "\n"
+                + "    " + place.sql() + "\n"
+                + "  GROUP BY sr.ben_reg_id\n"
+                + ") p\n"
+                + "WHERE EXISTS (SELECT 1 FROM " + I + ".tb_suspected sp WHERE sp.benRegID = p.ben AND sp.is_sputum_collected = 1)";
+    }
+
+    /** The sub-rows of one indicator: each a sum of the breakdown rows that match it, in total and per month. */
+    static List<Map<String, Object>> breakdown(List<Map<String, Object>> groups, List<String> months, String code) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Sub sub : SUBS) {
+            Map<String, Object> monthly = monthly(groups, months, key(code), sub);
+            long total = 0;
+            for (Object v : monthly.values()) total += Num.l(v);
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("code", code + "." + sub.suffix());
+            r.put("name", sub.name());
+            r.put("group", sub.group());
+            r.put("value", total);
+            r.put("monthly", monthly);
+            out.add(r);
+        }
+        return out;
+    }
+
+    /** Column {@code k} summed per month over the breakdown rows matching {@code sub} (null = all rows); 0 for empty months. */
+    static Map<String, Object> monthly(List<Map<String, Object>> groups, List<String> months, String k, Sub sub) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (String month : months) out.put(month, 0L);
+        for (Map<String, Object> g : groups) {
+            if (sub != null && sub.col() != null && !sub.val().equals(String.valueOf(g.get(sub.col())))) continue;
+            String month = monthOf(g);
+            out.put(month, Num.l(out.get(month)) + Num.l(g.get(k)));
+        }
+        return out;
+    }
+
+    /** 3.0's sub-rows under code 3.3 (3.3 is 3.0 while 3.1 and 3.2 have no logic). */
+    private static List<Map<String, Object>> recode(List<Map<String, Object>> rows, String from, String to) {
+        if (rows == null) return null;
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> r : rows) {
+            Map<String, Object> c = new LinkedHashMap<>(r);
+            c.put("code", String.valueOf(r.get("code")).replaceFirst("^" + java.util.regex.Pattern.quote(from), to));
+            out.add(c);
+        }
+        return out;
+    }
+
+    private static String monthOf(Map<String, Object> g) {
+        Object m = g.get("month");
+        return m == null || String.valueOf(m).isBlank() ? NO_MONTH : String.valueOf(m);
+    }
+
+    /**
+     * The month keys (yyyy-MM) of the response: every month from the start of the range (or the first month with
+     * data) to its end (or the last month with data), so months with nobody show as 0.
+     */
+    static List<String> months(Filters F, List<Map<String, Object>> groups) {
+        java.util.TreeSet<String> seen = new java.util.TreeSet<>();
+        boolean noMonth = false;
+        for (Map<String, Object> g : groups) {
+            String m = monthOf(g);
+            if (m.equals(NO_MONTH)) noMonth = true; else seen.add(m);
+        }
+        String start = F.from.length() >= 7 ? F.from.substring(0, 7) : seen.isEmpty() ? null : seen.first();
+        String end = F.to.length() >= 7 ? F.to.substring(0, 7) : seen.isEmpty() ? null : seen.last();
+        List<String> out = new ArrayList<>();
+        if (start != null && end != null) {
+            java.time.YearMonth s = java.time.YearMonth.parse(start);
+            java.time.YearMonth e = java.time.YearMonth.parse(end);
+            for (java.time.YearMonth y = s; !y.isAfter(e) && out.size() < 600; y = y.plusMonths(1)) out.add(y.toString());
+        }
+        for (String m : seen) if (!out.contains(m)) out.add(m);
+        java.util.Collections.sort(out);
+        if (noMonth) out.add(NO_MONTH);
+        return out;
+    }
+
+    /**
+     * {@link #counts} and the indicator sums per (month, sex, age) (each person once, in the month of their first
+     * screening visit in the period and aged on that day) together, cached as one entry: {"counts": .., "rows": ..}. On
+     * db_reporting both come from ONE statement (totals UNION ALL breakdown): a statement holds its tables until it
+     * ends, so the nightly RENAME cannot fall between the two parts and the monthly values always sum to the total
+     * of the same generation.
+     */
+    Map<String, Object> countsAndBreakdown(Filters F) {
+        Map<String, Object> got = cache.filterMap("tb:indicators:all", F, () -> {
+            Map<String, Object> fast = reporting.attempt("tb.indicators.all", () -> countsAndBreakdownReporting(F));
+            if (fast != null) return fast;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("counts", NativeQueryRepository.checked("tb.indicators", () -> {
+                Map<String, Object> params = new LinkedHashMap<>();
+                List<Map<String, Object>> rows = db.iemr(sql(F, params), params);
+                return rows.isEmpty() ? new LinkedHashMap<String, Object>() : rows.get(0);
+            }));
+            m.put("rows", NativeQueryRepository.checked("tb.indicators.breakdown", () -> {
+                Map<String, Object> params = new LinkedHashMap<>();
+                return db.iemr(breakdownSql(F, params), params);
+            }));
+            return m;
+        });
+        return got == null ? Map.of() : got;
+    }
+
+    /** {@link #countsAndBreakdown} on db_reporting: one statement, rows tagged T (the totals) or B (breakdown). */
+    private Map<String, Object> countsAndBreakdownReporting(Filters F) {
+        String asOf = reporting.asOf();
+        Map<String, Object> params = new LinkedHashMap<>();
+        String agg = aggSql(F, params);
+        if (agg == null) params.clear();
+        String totals = agg != null ? agg : reportingSql(F, params);
+        // the breakdown's params are the same filter params (same names, same values)
+        String breakdown = breakdownReportingSql(F, params);
+        String sql = "SELECT 'T' part, NULL month, NULL sex, NULL age, t.*\nFROM (\n" + totals + "\n) t\n"
+                + "UNION ALL\n"
+                + "SELECT 'B', b.*\nFROM (\n" + breakdown + "\n) b";
+        Map<String, Object> counts = new LinkedHashMap<>();
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map<String, Object> r : db.iemr(sql, params)) {
+            Map<String, Object> row = new LinkedHashMap<>(r);
+            Object part = row.remove("part");
+            if ("T".equals(String.valueOf(part))) {
+                row.remove("month");
+                row.remove("sex");
+                row.remove("age");
+                counts = row;
+            } else {
+                rows.add(row);
+            }
+        }
+        counts.put("reportingAsOf", asOf);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("counts", counts);
+        m.put("rows", rows);
+        return m;
+    }
+
+    /** "SELECT month, sex, age, SUM(..) i1_0, ..." over per-person rows p (with visit, gender, dob), s and c. */
+    private static String breakdownSelect() {
+        String g = "UPPER(IFNULL(p.gender, ''))";
+        String sex = "CASE WHEN " + g + " LIKE 'M%' THEN 'M' WHEN " + g + " LIKE 'F%' THEN 'F' WHEN " + g
+                + " LIKE 'T%' THEN 'T' ELSE 'U' END";
+        String age = "CASE WHEN p.dob IS NULL THEN 'U' WHEN TIMESTAMPDIFF(YEAR, p.dob, p.visit) <= 15 THEN 'Y' ELSE 'O' END";
+        return "SELECT DATE_FORMAT(p.visit, '%Y-%m') month,\n       " + sex + " sex,\n       " + age + " age,\n       "
+                + sumsSql().substring("SELECT ".length());
+    }
+
+    private static final String BREAKDOWN_GROUP = "\nGROUP BY 1, 2, 3";
+
+    /** {@link #reportingSql} per (month, sex, age): sex and birth date from the person's mapping row. */
+    String breakdownReportingSql(Filters F, Map<String, Object> params) {
+        String where = reporting.mapWhere(F, "m", params);
+        return breakdownSelect()
+                + "FROM (\n"
+                + "  SELECT sc.ben_reg_id ben, MAX(sc.sym_yes) sym, MAX(sc.asym_yes) asym, MAX(sc.hist) hist,\n"
+                + "         MIN(sc.visit_date) visit, MAX(m.gender) gender, MAX(m.dob) dob\n"
+                + "  FROM " + reporting.table("tbmja_fact_tb_screen") + " sc\n"
+                + "  JOIN " + reporting.table("tbmja_fact_ben_map") + " m ON m.ben_reg_id = sc.ben_reg_id\n"
+                + "  WHERE 1 = 1 " + where + "\n"
+                + "    " + GeoService.dateSql("sc.visit_date", F) + "\n"
+                + "  GROUP BY sc.ben_reg_id\n"
+                + ") p\n"
+                + "LEFT JOIN " + reporting.table("tbmja_fact_ben") + " s ON s.ben_reg_id = p.ben\n"
+                + "LEFT JOIN " + reporting.table("tbmja_fact_ben") + " c ON c.ben_reg_id = p.ben"
+                + BREAKDOWN_GROUP;
+    }
+
+    /** {@link #sql} per (month, sex, age): sex and birth date from the person's beneficiary details. */
+    String breakdownSql(Filters F, Map<String, Object> params) {
+        String D = db.identityDb();
+        String sql = sql(F, params)
+                .replace("         MAX(sr.history_check = 1) hist\n",
+                        "         MAX(sr.history_check = 1) hist,\n"
+                                + "         MIN(sr.visit_date) visit, MAX(d.Gender) gender, MAX(d.DOB) dob\n")
+                .replace(" AND ad.Deleted = 0\n",
+                        " AND ad.Deleted = 0\n"
+                                + "  LEFT JOIN " + D + ".i_beneficiarydetails d ON " + IdentityKeys.details(D, "d", "mp")
+                                + " AND d.Deleted = 0\n");
+        return breakdownSelect() + sql.substring(sumsSql().length()) + BREAKDOWN_GROUP;
+    }
+
+    private static String key(String code) {
+        return "i" + code.replace('.', '_');
+    }
+
+    /** "SELECT COUNT(*) people, SUM(..) i1_0, ..." over per-person rows p, s (suspected), c (treatment). */
+    private static String sumsSql() {
+        List<String> sums = new ArrayList<>();
+        sums.add("COUNT(*) people");
+        for (Indicator ind : INDICATORS) {
+            if (ind.sql() != null) sums.add("COALESCE(SUM(" + ind.sql() + "), 0) " + key(ind.code()));
+        }
+        return "SELECT " + String.join(",\n       ", sums) + "\n";
+    }
+
+    /**
+     * Same counts from db_reporting: tbmja_fact_tb_screen rows in the period of people with a mapping row that
+     * passes the filters (tbmja_fact_ben_map), and their flags from tbmja_fact_ben (aliased s and c as in {@link #sql}).
+     */
+    String reportingSql(Filters F, Map<String, Object> params) {
+        String where = reporting.mapWhere(F, "m", params);
+        return sumsSql()
+                + "FROM (\n"
+                + "  SELECT sc.ben_reg_id ben, MAX(sc.sym_yes) sym, MAX(sc.asym_yes) asym, MAX(sc.hist) hist\n"
+                + "  FROM " + reporting.table("tbmja_fact_tb_screen") + " sc\n"
+                + "  WHERE EXISTS (SELECT 1 FROM " + reporting.table("tbmja_fact_ben_map") + " m\n"
+                + "                WHERE m.ben_reg_id = sc.ben_reg_id " + where + ")\n"
+                + "    " + GeoService.dateSql("sc.visit_date", F) + "\n"
+                + "  GROUP BY sc.ben_reg_id\n"
+                + ") p\n"
+                + "LEFT JOIN " + reporting.table("tbmja_fact_ben") + " s ON s.ben_reg_id = p.ben\n"
+                + "LEFT JOIN " + reporting.table("tbmja_fact_ben") + " c ON c.ben_reg_id = p.ben";
+    }
+
+    /**
+     * Each indicator as a sum over tbmja_agg_screen_day (kind 0 any screening day, 1 sympotomatic, 2 asymptomatic,
+     * 3 history, 4 either symptom answer): {@link #reportingSql}'s per-person flags, where "p.x" is "has a day of
+     * kind x in the period" and s / c are the person's columns. "p.sym OR s.xpres" splits into the presumptive
+     * people plus the sympotomatic ones that are not.
+     */
+    static final Map<String, String> AGG = Map.ofEntries(
+            Map.entry("people", "a.kind = 0"),
+            Map.entry("1.0", "a.kind = 4"),
+            Map.entry("1.1", "a.kind = 0 AND a.cxr = 1"),
+            Map.entry("1.2", "(a.kind = 0 AND a.xpres = 1) OR (a.kind = 1 AND a.xpres = 0)"),
+            Map.entry("1.3", "a.kind = 2 AND a.xpres = 1"),
+            Map.entry("1.4", "a.kind = 0 AND a.tested = 1"),
+            Map.entry("1.5", "a.kind = 0 AND a.tested = 1"),
+            Map.entry("2.0", "a.kind = 0 AND a.pos = 1"),
+            Map.entry("2.1", "a.kind = 2 AND a.xpres = 1 AND a.pos = 1"),
+            Map.entry("2.2", "a.kind = 0 AND a.pos = 1"),
+            Map.entry("3.0", "a.kind = 0 AND a.pos = 1 AND a.tx = 1"),
+            Map.entry("3.4", "a.kind = 3 AND a.pos = 1 AND a.tx = 1"),
+            Map.entry("4.0", "a.kind = 0 AND a.rif = 1"),
+            Map.entry("4.1", "a.kind = 0 AND a.drtb = 1"),
+            Map.entry("5.0", "a.kind = 0 AND a.drtb = 1 AND a.tx = 1"));
+
+    /**
+     * {@link #reportingSql} as sums over tbmja_agg_screen_day: each person once per kind, on the first day of
+     * that kind in the period. Null when F needs the per-person tables (camp window).
+     */
+    String aggSql(Filters F, Map<String, Object> params) {
+        String where = reporting.aggWhere(F, "a", params);
+        if (where == null) return null;
+        List<String> sums = new ArrayList<>();
+        sums.add("COALESCE(SUM(CASE WHEN " + AGG.get("people") + " THEN a.people END), 0) people");
+        for (Indicator ind : INDICATORS) {
+            if (ind.sql() == null) continue;
+            String c = AGG.get(ind.code());
+            if (c == null) throw new IllegalStateException("no pre-computed sum for indicator " + ind.code());
+            sums.add("COALESCE(SUM(CASE WHEN " + c + " THEN a.people END), 0) " + key(ind.code()));
+        }
+        return "SELECT " + String.join(",\n       ", sums) + "\n"
+                + "FROM " + reporting.table("tbmja_agg_screen_day") + " a\n"
+                + "WHERE " + firstInRange("a", F) + " " + where;
+    }
+
+    /**
+     * The rows of a "first day of a kind" table that count each person once for [F.from, F.to]: the day in the
+     * range whose previous day of the kind is before from (or none); with no dates, the person's first row.
+     */
+    public static String firstInRange(String a, Filters F) {
+        if (F.from.isEmpty() && F.to.isEmpty()) return a + ".first = 1";
+        String prev = F.from.isEmpty() ? a + ".prev_day IS NULL" : "(" + a + ".prev_day IS NULL OR " + a + ".prev_day < :from)";
+        return prev + " " + GeoService.dateSql(a + ".day", F);
+    }
+
+    /** One query: per-person flags from the three tables, then one SUM per indicator. */
+    String sql(Filters F, Map<String, Object> params) {
+        String I = db.iemrDb();
+        String D = db.identityDb();
+        SqlPart place = geo.permFilterSql(F, "ad");
+        params.putAll(place.params());
+        String dates = GeoService.dateSql("sr.visit_date", F);
+        return sumsSql()
+                + "FROM (\n"
+                + "  SELECT sr.ben_reg_id ben,\n"
+                + "         MAX(sr.sympotomatic = 'Yes') sym,\n"
+                + "         MAX(sr.asymptomatic = 'Yes') asym,\n"
+                + "         MAX(sr.history_check = 1) hist\n"
+                + "  FROM " + I + ".tb_screening sr\n"
+                + "  JOIN " + D + ".i_beneficiarymapping mp ON mp.BenRegId = sr.ben_reg_id AND mp.Deleted = 0\n"
+                + "  JOIN " + D + ".i_beneficiaryaddress ad ON " + IdentityKeys.address(D, "ad", "mp") + " AND ad.Deleted = 0\n"
+                + "  WHERE (sr.deleted = 0 OR sr.deleted IS NULL) AND sr.ben_reg_id IS NOT NULL\n"
+                + "    " + dates + "\n"
+                + "    " + place.sql() + "\n"
+                + "  GROUP BY sr.ben_reg_id\n"
+                + ") p\n"
+                + "LEFT JOIN (\n"
+                + "  SELECT sp.benRegID ben,\n"
+                + "         MAX(sp.chest_xray_result IS NOT NULL) cxr,\n"
+                + "         MAX(sp.chest_xray_result IN ('TB Presumptive', 'Positive')) xpres,\n"
+                + "         MAX(sp.sputum_test_result IS NOT NULL) tested,\n"
+                + "         MAX(sp.sputum_test_result = 'TB Positive') pos,\n"
+                + "         MAX(sp.sputum_test_result = 'TB Positive' AND sp.mdr_rif_result IS NOT NULL) rif,\n"
+                + "         MAX(sp.is_drtb_confirmed = 1) drtb\n"
+                + "  FROM " + I + ".tb_suspected sp\n"
+                + "  WHERE sp.benRegID IS NOT NULL\n"
+                + "  GROUP BY sp.benRegID\n"
+                + ") s ON s.ben = p.ben\n"
+                + "LEFT JOIN (\n"
+                + "  SELECT cs.benRegID ben, MAX(cs.treatment_start_date IS NOT NULL) tx\n"
+                + "  FROM " + I + ".tb_confirmed_cases cs\n"
+                + "  WHERE cs.benRegID IS NOT NULL\n"
+                + "  GROUP BY cs.benRegID\n"
+                + ") c ON c.ben = p.ben";
+    }
+}

@@ -22,6 +22,7 @@
 package com.iemr.tbmja.utils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -33,6 +34,7 @@ import org.springframework.mock.web.MockFilterChain;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.iemr.tbmja.utils.exception.IEMRException;
 
 import jakarta.servlet.FilterChain;
@@ -47,7 +49,8 @@ class JwtUserIdValidationFilterTest {
 	@BeforeEach
 	void setUp() {
 		jwtAuthenticationUtil = mock(JwtAuthenticationUtil.class);
-		filter = new JwtUserIdValidationFilter(jwtAuthenticationUtil, new CookieUtil(), "http://localhost:*");
+		ErrorResponseWriter writer = new ErrorResponseWriter(new ObjectMapper().findAndRegisterModules());
+		filter = new JwtUserIdValidationFilter(jwtAuthenticationUtil, new CookieUtil(), writer, "http://localhost:*");
 		response = new MockHttpServletResponse();
 	}
 
@@ -72,6 +75,9 @@ class JwtUserIdValidationFilterTest {
 		MockFilterChain chain = new MockFilterChain();
 		filter.doFilter(request("GET", "/worklist"), response, chain);
 		assertEquals(401, response.getStatus());
+		assertTrue(response.getContentType().startsWith("application/json"));
+		assertTrue(response.getContentAsString().contains("\"status\":401"));
+		assertTrue(response.getContentAsString().contains("\"path\":\"/worklist\""));
 		assertEquals(null, chain.getRequest());
 	}
 
@@ -90,7 +96,7 @@ class JwtUserIdValidationFilterTest {
 
 	@Test
 	void validCommonApiTokenFromCookieIsAccepted() throws Exception {
-		when(jwtAuthenticationUtil.validateUserIdAndJwtToken("good")).thenReturn(true);
+		when(jwtAuthenticationUtil.validateUserIdAndJwtToken("good")).thenReturn(2539);
 		MockHttpServletRequest request = request("GET", "/worklist");
 		request.setCookies(new Cookie("Jwttoken", "good"));
 		FilterChain chain = mock(FilterChain.class);
@@ -98,6 +104,7 @@ class JwtUserIdValidationFilterTest {
 		filter.doFilter(request, response, chain);
 
 		verify(chain).doFilter(request, response);
+		assertEquals(2539, request.getAttribute(JwtUserIdValidationFilter.USER_ID_ATTRIBUTE));
 	}
 
 	@Test

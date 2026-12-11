@@ -1,0 +1,112 @@
+package com.iemr.tbmja.controller;
+
+import com.iemr.tbmja.disease.DiseaseProgram;
+import com.iemr.tbmja.disease.DiseaseRegistry;
+import com.iemr.tbmja.web.Explanation;
+import com.iemr.tbmja.web.PageSupport;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.Map;
+
+/**
+ * Dashboard tiles for any disease programme.
+ *
+ * <p>Each endpoint answers at {@code /api/{disease}/dashboard/...} (for example
+ * {@code /api/tb/dashboard/outcomes}) and at the older {@code /api/dashboard/...}, which uses the
+ * default programme (TB).</p>
+ */
+@RestController
+public class DiseaseDashboardController extends BaseApiController {
+
+    private final DiseaseRegistry diseases;
+
+    public DiseaseDashboardController(PageSupport pages, DiseaseRegistry diseases) {
+        super(pages);
+        this.diseases = diseases;
+    }
+
+    private DiseaseProgram program(String code) {
+        return diseases.get(code);
+    }
+
+    /** The response with the programme's {@code explanation} for this view added, when it has one. */
+    private Object explained(String disease, String view, Object response) {
+        return Explanation.attach(response, program(disease).explanation(view));
+    }
+
+    @GetMapping("/api/diseases")
+    public ResponseEntity<Object> list(HttpServletRequest req) {
+        return respond(req, () -> Map.of("diseases", diseases.list()));
+    }
+
+    /** Village camp summary (BRD DB-11..18): needs village=<Nikshay village id>. */
+    @GetMapping({"/api/dashboard/village-summary", "/api/{disease}/dashboard/village-summary"})
+    public ResponseEntity<Object> villageSummary(HttpServletRequest req, @PathVariable(required = false) String disease) {
+        return respond(req, () -> explained(disease, "village-summary", program(disease).villageSummary(filters(req))));
+    }
+
+    /** TB cascade indicators (1.0 ... 5.0) with value and logic, for the scope, area and dates. */
+    @GetMapping({"/api/dashboard/indicators", "/api/{disease}/dashboard/indicators"})
+    public ResponseEntity<Object> indicators(HttpServletRequest req, @PathVariable(required = false) String disease) {
+        return respond(req, () -> explained(disease, "indicators", program(disease).indicators(filters(req))));
+    }
+
+    @GetMapping({"/api/dashboard/outcomes", "/api/{disease}/dashboard/outcomes"})
+    public ResponseEntity<Object> outcomes(HttpServletRequest req, @PathVariable(required = false) String disease) {
+        return respond(req, () -> explained(disease, "outcomes", program(disease).outcomes(filters(req))));
+    }
+
+    @GetMapping({"/api/dashboard/registrations", "/api/{disease}/dashboard/registrations"})
+    public ResponseEntity<Object> registrations(HttpServletRequest req, @PathVariable(required = false) String disease) {
+        return respond(req, () -> explained(disease, "registrations", program(disease).registrations(filters(req), "1".equals(req.getParameter("detail")), page(req))));
+    }
+
+    @GetMapping({"/api/dashboard/households", "/api/{disease}/dashboard/households"})
+    public ResponseEntity<Object> households(HttpServletRequest req, @PathVariable(required = false) String disease) {
+        return respond(req, () -> explained(disease, "households", program(disease).households(filters(req), "1".equals(req.getParameter("detail")), page(req))));
+    }
+
+    @GetMapping({"/api/dashboard/coverage", "/api/{disease}/dashboard/coverage"})
+    public ResponseEntity<Object> coverage(HttpServletRequest req, @PathVariable(required = false) String disease) {
+        return respond(req, () -> explained(disease, "coverage", program(disease).coverageOverview(filters(req))));
+    }
+
+    @GetMapping({"/api/dashboard/weekly", "/api/{disease}/dashboard/weekly"})
+    public ResponseEntity<Object> weekly(HttpServletRequest req, @PathVariable(required = false) String disease) {
+        return respond(req, () -> explained(disease, "weekly", program(disease).weeklyChart(filters(req))));
+    }
+
+    @GetMapping({"/api/dashboard/analysis", "/api/{disease}/dashboard/analysis"})
+    public ResponseEntity<Object> analysis(HttpServletRequest req, @PathVariable(required = false) String disease) {
+        return respond(req, () -> explained(disease, "analysis", program(disease).analysis(filters(req))));
+    }
+
+    @GetMapping({"/api/dashboard/matrix", "/api/{disease}/dashboard/matrix"})
+    public ResponseEntity<Object> matrix(HttpServletRequest req, @PathVariable(required = false) String disease) {
+        return respond(req, () -> explained(disease, "matrix", Map.of("matrix", program(disease).matrix(filters(req)))));
+    }
+
+    /** Screening, coverage and TB yield per area one level below the selection; level= picks another level. */
+    @GetMapping({"/api/dashboard/breakdown", "/api/{disease}/dashboard/breakdown"})
+    public ResponseEntity<Object> breakdown(HttpServletRequest req, @PathVariable(required = false) String disease) {
+        return respond(req, () -> explained(disease, "breakdown", program(disease).breakdown(filters(req), param(req, "level"))));
+    }
+
+    /**
+     * Follow-up lists (people stuck at a step: presumptive without sputum or X-ray, sputum without a NAAT result,
+     * RR/MDR-TB not on treatment) with counts; each list opens at /api/{disease}/beneficiaries?outcome=<key>.
+     */
+    @GetMapping({"/api/dashboard/followup", "/api/{disease}/dashboard/followup"})
+    public ResponseEntity<Object> followUp(HttpServletRequest req, @PathVariable(required = false) String disease) {
+        return respond(req, () -> program(disease).followUp(filters(req)));
+    }
+
+    @GetMapping({"/api/dashboard/unscreened", "/api/{disease}/dashboard/unscreened"})
+    public ResponseEntity<Object> unscreened(HttpServletRequest req, @PathVariable(required = false) String disease) {
+        return respond(req, () -> explained(disease, "unscreened", program(disease).unscreened(filters(req))));
+    }
+}
