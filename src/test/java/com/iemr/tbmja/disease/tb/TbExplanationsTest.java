@@ -1,0 +1,95 @@
+package com.iemr.tbmja.disease.tb;
+
+import com.iemr.tbmja.service.GeoExplanations;
+import com.iemr.tbmja.web.Explanation;
+import org.junit.jupiter.api.Test;
+
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** The explanation objects follow the agreed format: summary set, all metric keys present, no empty or marked-up text. */
+class TbExplanationsTest {
+
+    private static final List<String> METRIC_KEYS = List.of("id", "label", "meaning", "recordsCounted", "formula", "numerator",
+            "denominator", "dateRule", "filterRules", "eligibility", "rounding", "missingValues", "zeroDenominator");
+
+    private static Map<String, Map<String, Object>> all() {
+        TbDiseaseProgram tb = new TbDiseaseProgram(null, null, null);
+        Map<String, Map<String, Object>> m = new LinkedHashMap<>();
+        for (String v : List.of("outcomes", "indicators", "matrix", "unscreened", "weekly", "analysis",
+                "registrations", "households", "coverage", "village-summary", "breakdown")) {
+            m.put(v, tb.explanation(v));
+        }
+        m.put("camps", GeoExplanations.camps());
+        m.put("geo", GeoExplanations.geo());
+        return m;
+    }
+
+    @Test
+    void everyExplanationFollowsTheFormat() {
+        all().forEach((view, e) -> {
+            assertNotNull(e, view);
+            assertTrue(e.get("summary") instanceof String s && !s.isBlank(), view + " summary");
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> metrics = (List<Map<String, Object>>) e.get("metrics");
+            assertFalse(metrics.isEmpty(), view);
+            Set<Object> ids = new HashSet<>();
+            for (Map<String, Object> m : metrics) {
+                assertEquals(METRIC_KEYS, List.copyOf(m.keySet()), view);
+                assertTrue(ids.add(m.get("id")), view + " duplicate id " + m.get("id"));
+                for (Object v : m.values()) checkText(view, v);
+                if (m.get("numerator") != null) assertEquals("Returned as null (shown as —), not 0.", m.get("zeroDenominator"), view);
+            }
+            checkText(view, e.get("formula"));
+            checkText(view, e.get("source"));
+        });
+    }
+
+    private static void checkText(String view, Object v) {
+        if (v == null) return;
+        String s = (String) v;
+        assertFalse(s.isBlank(), view + " empty text");
+        assertFalse(s.contains("<") || s.contains("**") || s.contains("`"), view + " markup: " + s);
+    }
+
+    @Test
+    void indicatorIdsAreTheIndicatorCodes() {
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> metrics = (List<Map<String, Object>>) TbExplanations.indicators().get("metrics");
+        Set<Object> ids = new HashSet<>();
+        for (Map<String, Object> m : metrics) ids.add(m.get("id"));
+        for (TbIndicatorService.Indicator i : TbIndicatorService.INDICATORS) assertTrue(ids.contains(i.code()), i.code());
+    }
+
+    @Test
+    void outcomeIdsAreTheOutcomeKeys() {
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> metrics = (List<Map<String, Object>>) TbExplanations.outcomes().get("metrics");
+        Set<Object> ids = new HashSet<>();
+        for (Map<String, Object> m : metrics) ids.add(m.get("id"));
+        Set<Object> keys = new HashSet<>(TbScreeningService.shapeOutcomes(Map.of()).keySet());
+        keys.add("sputumCollected");
+        for (String k : TbScreeningService.CHANGE_KEYS) keys.add("change." + k);
+        keys.addAll(List.of("tbFound.bacteriologicallyConfirmed", "tbFound.rifampicinResistant", "tbFound.clinicallyDiagnosed"));
+        assertEquals(keys, ids);
+    }
+
+    @Test
+    void attachCopiesAndLeavesTheResponseAlone() {
+        Map<String, Object> response = new LinkedHashMap<>(Map.of("a", 1));
+        Object out = Explanation.attach(response, Map.of("summary", "x"));
+        assertEquals(Map.of("a", 1), response);
+        assertEquals(Map.of("a", 1, "explanation", Map.of("summary", "x")), out);
+        assertSame(response, Explanation.attach(response, null));
+    }
+}
