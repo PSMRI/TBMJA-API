@@ -71,7 +71,43 @@ class TbFollowUpConsistencyTest {
         assertFalse(teamBacklogSql().contains("vs.van_id IN"), teamBacklogSql());
     }
 
+    // ------------------------------------------------------------------ ageing start date
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void ageingCountsFromTheDiagnosisDate() {
+        Map<String, Object> out = service(fake.reporting()).gapCounts(DashboardFixtures.dated());
+        String sql = new TbIndicatorService(fake.db, fake.geo(), FakeDb.cache(), fake.reporting())
+                .gapAgeingSql(DashboardFixtures.dated(), new java.util.LinkedHashMap<>());
+        // TB not on treatment: days since the first TB positive row; DR-TB: since RR/MDR-TB diagnosed
+        assertTrue(sql.contains("DATEDIFF(CURDATE(), COALESCE(dx.pos_day, p.last)) <= 7), 0) noTx_0"), sql);
+        assertTrue(sql.contains("DATEDIFF(CURDATE(), COALESCE(dx.drtb_day, p.last)) > 30), 0) noDrtbTx_3"), sql);
+        // the lists before diagnosis still count from the last screening visit
+        assertTrue(sql.contains("DATEDIFF(CURDATE(), p.last) <= 7), 0) noSputum_0"), sql);
+        assertTrue(sql.contains("tbmja_fact_tb_suspected sp"), sql);
+        Map<String, String> from = new java.util.HashMap<>();
+        for (Map<String, Object> l : (List<Map<String, Object>>) out.get("lists")) {
+            from.put((String) l.get("key"), (String) l.get("ageingFrom"));
+        }
+        assertEquals("tbPositiveDate", from.get("noTx"));
+        assertEquals("drtbDiagnosedDate", from.get("noDrtbTx"));
+        assertEquals("lastScreeningDate", from.get("noSputum"));
+    }
+
     // ------------------------------------------------------------------ one reporting snapshot
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void theListsCarryNoLogicTextItIsInTheExplanation() {
+        Map<String, Object> out = service(fake.reporting()).gapCounts(DashboardFixtures.dated());
+        for (Map<String, Object> one : (List<Map<String, Object>>) out.get("lists")) {
+            for (String k : List.of("formula", "sheetBasis", "conditions", "ageingRule")) {
+                assertFalse(one.containsKey(k), one.get("key") + " " + k);
+            }
+            assertNotNull(one.get("count"));
+            assertNotNull(one.get("ageingFrom"));
+        }
+    }
 
     @Test
     @SuppressWarnings("unchecked")

@@ -268,10 +268,67 @@ final class TbExplanations {
                 .recordsCounted(people).dateRule(SCREEN_DATE_RESULTS).filterRules(areas).missingValues(missing));
         m.add(metric("rows.id", "Area id")
                 .meaning("The area's id, the same id the filters use, so a row can be opened to see the level below."));
+        m.add(metric("rows.mopUpRequired", "Mop-up required")
+                .meaning("True when the area's coverage is below mopUpThreshold percent: a mop-up screening round is needed.")
+                .formula("Coverage below mopUpThreshold")
+                .missingValues("Null when coverage is null (nobody enumerated)."));
+        m.add(metric("mopUpThreshold", "Mop-up threshold")
+                .meaning("The coverage percent below which an area needs a mop-up round. Set by the server (default 85)."));
         return Explanation.of(
                 "Screening, coverage and TB yield for each area one level below the selected area.",
                 "Coverage = Screened ÷ Enumerated × 100. Yield per lakh = TB detected ÷ Screened × 100,000.",
                 SOURCE, m);
+    }
+
+    // ------------------------------------------------------------------ follow-up (Needs action)
+
+    /** GET /api/dashboard/followup: each list's count and ageing, and the district / team splits. */
+    static Map<String, Object> followup() {
+        String records = "Unique people in the selected area, each counted once: those with a TB screening visit in the "
+                + "selected dates, or with dateBasis=registration those registered in the selected dates who have a TB "
+                + "screening visit on any date; a step counts as done when any of the person's records shows it.";
+        String date = "People are picked by screening visit date inside the selected date range; with "
+                + "dateBasis=registration they are picked by registration date instead and their screening visits may be "
+                + "on any date. Their status is as of the last data refresh, whatever its date. "
+                + "Use dates=all for every open item of the campaign." + DATES_DEFAULT;
+        List<Metric> m = new ArrayList<>();
+        for (TbIndicatorService.Gap g : TbIndicatorService.GAPS) {
+            TbIndicatorService.GapLogic l = TbIndicatorService.GAP_LOGIC.get(g.key());
+            if (l == null) continue;
+            m.add(metric("lists." + g.key() + ".count", g.label()).count()
+                    .meaning(g.rule() + " " + l.sheetBasis())
+                    .formula(l.formula())
+                    .recordsCounted(records)
+                    .eligibility(String.join(" ", l.conditions()))
+                    .dateRule(date).filterRules(GEO_FILTERS).missingValues(MISSING_RESULT));
+            m.add(metric("lists." + g.key() + ".ageing", g.label() + ": days waiting").count()
+                    .meaning(l.ageingRule())
+                    .formula("Days waiting = today − " + TbIndicatorService.AGEING_FROM.getOrDefault(g.key(), "lastScreeningDate")
+                            + "; buckets 0-7, 8-14, 15-30, 31+")
+                    .recordsCounted("The people in this list's count; the buckets add up to it.")
+                    .dateRule(date).filterRules(GEO_FILTERS));
+        }
+        m.add(metric("lists.ageingFrom", "Waiting counted from")
+                .meaning("The date each list's waiting days are counted from: lastScreeningDate (the person's last TB "
+                        + "screening visit in the selected dates; on any date with dateBasis=registration), tbPositiveDate (first TB Positive result, for noTx) or "
+                        + "drtbDiagnosedDate (first RR/MDR-TB diagnosis, for noDrtbTx). A diagnosis record with no date "
+                        + "falls back to the last screening visit."));
+        m.add(metric("lists.over14Days", "Waiting over 14 days").count()
+                .formula("ageing 15-30 + ageing 31+")
+                .meaning("People in the list waiting more than 14 days, counted from the date given in ageingFrom."));
+        m.add(metric("byDistrict", "Follow-up lists by district").count()
+                .meaning("Each list's count per district of the person's permanent address, biggest total first.")
+                .recordsCounted(records).dateRule(date).filterRules(GEO_FILTERS)
+                .missingValues("Null with a camp status filter or dateBasis=registration."));
+        m.add(metric("teamBacklog", "Follow-up lists by block team").count()
+                .meaning("Each list's count per camp team (van) that registered the person, biggest total first.")
+                .recordsCounted(records).dateRule(date).filterRules(GEO_FILTERS)
+                .missingValues("Null with a camp status filter or dateBasis=registration."));
+        return Explanation.of(
+                "People stuck between two steps of the TB cascade, who need follow-up, with how long they have been waiting.",
+                "TB not on treatment = 2.0 − 3.0. RR/MDR-TB not on DR-TB treatment = 4.1 − 5.0. Presumptive without "
+                        + "sputum or chest X-ray = 1.2 with that step not recorded. NAAT pending = sputum recorded with no result.",
+                SOURCE + "; the steps not in the sheet are the dashboard's own rules", m);
     }
 
     // ------------------------------------------------------------------ matrix

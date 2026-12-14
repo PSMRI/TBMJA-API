@@ -59,6 +59,21 @@ public final class GeoExplanations {
         m.add(metric("summary.teams", "Camp teams").count()
                 .meaning("Number of different camp teams that ran at least one camp.")
                 .recordsCounted(CAMP_RECORDS).dateRule(CAMP_DATE).filterRules(AREA).missingValues(CAMP_MISSING));
+        m.add(metric("sync.staleTeams", "Block teams not synced").count()
+                .meaning("Camp teams with at least one STALE camp, judged only on the team's last recorded sync time "
+                        + "(teamLastSyncAt), not on whether the camp's data is on the central server: an ongoing camp whose "
+                        + "team's last recorded sync is more than staleHours whole hours ago (the time since is cut to whole "
+                        + "hours, so with staleHours = 24 a sync 24 hours 30 minutes ago is still OK; stale from 25 whole hours), "
+                        + "or a finished camp whose team's last recorded sync is before the camp's last day. A team can be "
+                        + "counted even when all its camp data has arrived.")
+                .recordsCounted(CAMP_RECORDS)
+                .dateRule(CAMP_DATE + " The last recorded sync time comes from the nightly reporting copy, so it can lag: "
+                        + "a team that synced after the last data refresh still shows its older sync time, and can be "
+                        + "counted here, until the next refresh.")
+                .filterRules(AREA)
+                .missingValues("Teams that never synced are counted in teamsNeverSynced, not here."));
+        m.add(metric("sync.staleTeamIds", "Ids of block teams not synced")
+                .meaning("The camp team (van) ids counted in staleTeams."));
         m.add(metric("summary.people", "People seen").count()
                 .formula("Sum of People seen over all camps")
                 .meaning("People seen at the camps, added up over the camps; a person seen at two camps counts twice.")

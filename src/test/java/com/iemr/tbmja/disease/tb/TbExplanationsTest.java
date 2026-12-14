@@ -27,7 +27,7 @@ class TbExplanationsTest {
         TbDiseaseProgram tb = new TbDiseaseProgram(null, null, null);
         Map<String, Map<String, Object>> m = new LinkedHashMap<>();
         for (String v : List.of("outcomes", "indicators", "matrix", "unscreened", "weekly", "analysis",
-                "registrations", "households", "coverage", "village-summary", "breakdown")) {
+                "registrations", "households", "coverage", "village-summary", "breakdown", "followup")) {
             m.put(v, tb.explanation(v));
         }
         m.put("camps", GeoExplanations.camps());
@@ -60,6 +60,80 @@ class TbExplanationsTest {
         String s = (String) v;
         assertFalse(s.isBlank(), view + " empty text");
         assertFalse(s.contains("<") || s.contains("**") || s.contains("`"), view + " markup: " + s);
+    }
+
+    @Test
+    void everyFollowUpListHasItsLogic() {
+        for (TbIndicatorService.Gap g : TbIndicatorService.GAPS) {
+            TbIndicatorService.GapLogic l = TbIndicatorService.GAP_LOGIC.get(g.key());
+            assertNotNull(l, g.key());
+            for (Object v : l.toMap().values()) assertNotNull(v, g.key());
+            assertFalse(l.conditions().isEmpty(), g.key());
+            for (String c : l.conditions()) checkText(g.key(), c);
+        }
+        assertEquals("2.0 − 3.0", TbIndicatorService.GAP_LOGIC.get("noTx").formula());
+        assertEquals("4.1 − 5.0", TbIndicatorService.GAP_LOGIC.get("noDrtbTx").formula());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void followUpLogicIsInTheExplanation() {
+        Map<String, Map<String, Object>> byId = new LinkedHashMap<>();
+        for (Map<String, Object> x : (List<Map<String, Object>>) TbExplanations.followup().get("metrics")) {
+            byId.put(String.valueOf(x.get("id")), x);
+        }
+        for (TbIndicatorService.Gap g : TbIndicatorService.GAPS) {
+            TbIndicatorService.GapLogic l = TbIndicatorService.GAP_LOGIC.get(g.key());
+            Map<String, Object> count = byId.get("lists." + g.key() + ".count");
+            assertNotNull(count, g.key());
+            assertEquals(l.formula(), count.get("formula"), g.key());
+            assertTrue(String.valueOf(count.get("meaning")).contains(l.sheetBasis()), g.key());
+            for (String c : l.conditions()) assertTrue(String.valueOf(count.get("eligibility")).contains(c), g.key());
+            Map<String, Object> ageing = byId.get("lists." + g.key() + ".ageing");
+            assertEquals(l.ageingRule(), ageing.get("meaning"), g.key());
+            assertNotNull(ageing.get("formula"), g.key());
+        }
+        assertTrue(String.valueOf(byId.get("lists.noTx.ageing").get("formula")).contains("tbPositiveDate"));
+        assertNotNull(byId.get("lists.ageingFrom"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void followUpTextExplainsBothDateModes() {
+        for (Map<String, Object> x : (List<Map<String, Object>>) TbExplanations.followup().get("metrics")) {
+            String id = String.valueOf(x.get("id"));
+            for (String k : List.of("recordsCounted", "dateRule")) {
+                Object v = x.get(k);
+                if (v == null) continue;
+                String s = String.valueOf(v);
+                if (!s.contains("screening visit")) continue;
+                // screening mode keeps the in-period screening rule, registration mode says any screening date
+                assertTrue(s.contains("selected dates") || s.contains("selected date range"), id + " " + k + ": " + s);
+                assertTrue(s.contains("dateBasis=registration") && s.contains("any date"), id + " " + k + ": " + s);
+            }
+            if (id.endsWith(".count")) {
+                assertTrue(String.valueOf(x.get("eligibility")).contains("on any date"), id);
+            }
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void staleTeamsIsDescribedByTheRecordedSyncTime() {
+        Map<String, Object> stale = null;
+        for (Map<String, Object> x : (List<Map<String, Object>>) GeoExplanations.camps().get("metrics")) {
+            if ("sync.staleTeams".equals(x.get("id"))) stale = x;
+        }
+        assertNotNull(stale);
+        String meaning = String.valueOf(stale.get("meaning"));
+        // CampService.syncInfo compares the team's last recorded sync time; it does not check the camp data itself
+        assertTrue(meaning.contains("last recorded sync"), meaning);
+        assertFalse(meaning.contains("data is not on the central server yet"), meaning);
+        // hoursSince cuts to whole hours and the check is hours > staleHours
+        assertTrue(meaning.contains("whole hours") && meaning.contains("24 hours 30 minutes ago is still OK"), meaning);
+        // the sync time is read from the nightly reporting copy (SyncService.lastSyncByVan), so it can lag
+        String date = String.valueOf(stale.get("dateRule"));
+        assertTrue(date.contains("nightly reporting copy") && date.contains("lag"), date);
     }
 
     @Test

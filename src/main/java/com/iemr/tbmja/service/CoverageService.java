@@ -607,7 +607,8 @@ public class CoverageService {
         Map<Integer, Long> out = new java.util.HashMap<>();
         if (rows.isEmpty()) return out;
         // the pre-computed table has no camp windows: a camp-status limit reads the per-person facts instead
-        Map<Integer, Long> fast = F.campWindows == null
+        // the pre-computed table is per screening day: dateBasis=registration also reads the per-person facts
+        Map<Integer, Long> fast = F.campWindows == null && !Reporting.byRegistration(F)
                 ? reporting.attempt("coverage.list.screened.agg", () -> screenedByRowAgg(depth, F, rows))
                 : reporting.attempt("coverage.list.screened.camp", () -> screenedByRowFacts(depth, F, rows));
         if (fast != null) return fast;
@@ -687,7 +688,7 @@ public class CoverageService {
      */
     private Map<Integer, Long> screenedByRowFacts(int depth, Filters F, List<Map<String, Object>> rows) {
         Map<String, Object> params = new LinkedHashMap<>();
-        String where = reporting.mapWhere(F, "m", params);
+        String where = reporting.mapWhere(F, "m", params) + " " + Reporting.regDate("m", F);
         List<String> ph = new ArrayList<>();
         int k = 0;
         for (Map<String, Object> r : rows) {
@@ -700,7 +701,7 @@ public class CoverageService {
                 + "JOIN " + reporting.table("tbmja_fact_ben_map") + " m ON m.ben_reg_id = sc.ben_reg_id\n"
                 + "WHERE (sc.sym_yes = 1 OR sc.asym_yes = 1)\n"
                 + "  AND " + group + " IN (" + String.join(",", ph) + ")\n"
-                + "  " + GeoService.dateSql("sc.visit_date", F) + "\n"
+                + "  " + Reporting.screenDate("sc.visit_date", F) + "\n"
                 + "  " + where + "\n"
                 + "GROUP BY " + group;
         Map<Integer, Long> out = new java.util.HashMap<>();
