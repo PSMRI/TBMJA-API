@@ -622,22 +622,27 @@ public class TbIndicatorService {
      * screened in the period, as the indicators). Read from db_reporting only.
      */
     public Map<String, Object> gapCounts(Filters F) {
-        Map<String, Object> counts = cache.filterMap("tb:gaps", F, () -> {
-            Map<String, Object> fast = reporting.attempt("tb.gaps", () -> {
-                Map<String, Object> params = new LinkedHashMap<>();
-                String sql = gapAggSql(F, params);
-                if (sql == null) {
-                    params.clear();
-                    sql = gapReportingSql(F, params);
-                }
-                List<Map<String, Object>> rows = db.iemr(sql, params);
-                Map<String, Object> row = rows.isEmpty() ? new LinkedHashMap<>() : new LinkedHashMap<>(rows.get(0));
-                row.put("reportingAsOf", reporting.asOf());
-                return row;
-            });
-            if (fast == null) throw new com.iemr.tbmja.web.PageSupport.ApiError(503, "reporting-not-ready");
-            return fast;
-        });
+        Map<String, Object> counts = gapCountRow(F);
+        Map<String, Object> extra;
+        try {
+            extra = gapExtras(F);
+        } catch (RuntimeException err) {
+            // the extra keys must not fail the list counts: they are null then
+            com.iemr.tbmja.support.Log.warn("tb.gaps.extra_failed", com.iemr.tbmja.support.Log.err(err));
+            extra = null;
+        }
+        // counts and extras must come from the same db_reporting run: a nightly run published between the two
+        // reads (it evicts the cache) gives extras of the new run. Read the counts again, once; still apart: no extras.
+        if (extra != null && !java.util.Objects.equals(extra.get("reportingAsOf"), counts.get("reportingAsOf"))) {
+            counts = gapCountRow(F);
+            if (!java.util.Objects.equals(extra.get("reportingAsOf"), counts.get("reportingAsOf"))) {
+                Map<String, Object> f = new LinkedHashMap<>();
+                f.put("countsAsOf", counts.get("reportingAsOf"));
+                f.put("extrasAsOf", extra.get("reportingAsOf"));
+                com.iemr.tbmja.support.Log.warn("tb.gaps.snapshot_changed", f);
+                extra = null;
+            }
+        }
         List<Map<String, Object>> lists = new ArrayList<>();
         for (Gap g : GAPS) {
             Map<String, Object> one = new LinkedHashMap<>();
@@ -647,14 +652,6 @@ public class TbIndicatorService {
             one.put("rule", g.rule());
             one.put("listOutcome", g.key());
             lists.add(one);
-        }
-        Map<String, Object> extra;
-        try {
-            extra = gapExtras(F);
-        } catch (RuntimeException err) {
-            // the extra keys must not fail the list counts: they are null then
-            com.iemr.tbmja.support.Log.warn("tb.gaps.extra_failed", com.iemr.tbmja.support.Log.err(err));
-            extra = null;
         }
         for (Map<String, Object> one : lists) {
             String k = String.valueOf(one.get("key"));
@@ -671,6 +668,26 @@ public class TbIndicatorService {
         return out;
     }
 
+    /** The follow-up list counts (one key per list) and the db_reporting run they were read from (reportingAsOf). */
+    private Map<String, Object> gapCountRow(Filters F) {
+        return cache.filterMap("tb:gaps", F, () -> {
+            Map<String, Object> fast = reporting.attempt("tb.gaps", () -> {
+                Map<String, Object> params = new LinkedHashMap<>();
+                String sql = gapAggSql(F, params);
+                if (sql == null) {
+                    params.clear();
+                    sql = gapReportingSql(F, params);
+                }
+                List<Map<String, Object>> rows = db.iemr(sql, params);
+                Map<String, Object> row = rows.isEmpty() ? new LinkedHashMap<>() : new LinkedHashMap<>(rows.get(0));
+                row.put("reportingAsOf", reporting.asOf());
+                return row;
+            });
+            if (fast == null) throw new com.iemr.tbmja.web.PageSupport.ApiError(503, "reporting-not-ready");
+            return fast;
+        });
+    }
+
     /** Days since the person's last screening visit in the period, as the ageing buckets of each follow-up list. */
     static final List<String> AGEING_BUCKETS = List.of("0-7", "8-14", "15-30", "31+");
 
@@ -685,8 +702,9 @@ public class TbIndicatorService {
      * camp team (teamBacklog). byDistrict and teamBacklog are null with a camp-status limit (not pre-computed).
      */
     private Map<String, Object> gapExtras(Filters F) {
-        return cache.filterMap("tb:gaps:extra", F, () -> reporting.attempt("tb.gaps.extra", () -> {
+        return cache.filterMap("tb:gaps:extra:v2", F, () -> reporting.attempt("tb.gaps.extra", () -> {
             Map<String, Object> m = new LinkedHashMap<>();
+            m.put("reportingAsOf", reporting.asOf());
             Map<String, Object> params = new LinkedHashMap<>();
             Map<String, Object> row = db.iemr(gapAgeingSql(F, params), params).stream().findFirst().orElse(Map.of());
             Map<String, Object> ageing = new LinkedHashMap<>();
@@ -696,9 +714,10 @@ public class TbIndicatorService {
                 ageing.put(g.key(), b);
             }
             m.put("ageing", ageing);
-            m.put("byDistrict", gapGroups(F, "a.district_id", null, "districtId", "districtName"));
+            m.put("byDistrict", gapGroups(F, "a.district_id", null, "", "districtId", "districtName"));
+            // a vanset can hold several teams: keep only the joined member(s) the team filter allows
             m.put("teamBacklog", gapGroups(F, "vs.van_id", "JOIN " + reporting.table("tbmja_dim_vanset")
-                    + " vs ON vs.vanset_id = a.vanset_id", "teamId", "teamName"));
+                    + " vs ON vs.vanset_id = a.vanset_id", GeoService.teamSql("vs.van_id", F), "teamId", "teamName"));
             return m;
         }));
     }
@@ -722,9 +741,10 @@ public class TbIndicatorService {
     /**
      * The follow-up list counts per {@code groupCol} over tbmja_agg_screen_day (with {@code join}), named from the
      * Nikshay district / van masters; rows with no list count are left out, the biggest total first. Null with a
-     * camp-status limit.
+     * camp-status limit. {@code groupCond} is an extra condition on the group column ("" for none).
      */
-    private List<Map<String, Object>> gapGroups(Filters F, String groupCol, String join, String idKey, String nameKey) {
+    private List<Map<String, Object>> gapGroups(Filters F, String groupCol, String join, String groupCond,
+                                                String idKey, String nameKey) {
         Map<String, Object> params = new LinkedHashMap<>();
         String where = reporting.aggWhere(F, "a", params);
         if (where == null) return null;
@@ -733,7 +753,8 @@ public class TbIndicatorService {
         String sql = "SELECT " + groupCol + " id,\n       " + String.join(",\n       ", sums) + "\n"
                 + "FROM " + reporting.table("tbmja_agg_screen_day") + " a\n"
                 + (join == null ? "" : join + "\n")
-                + "WHERE " + groupCol + " IS NOT NULL AND " + firstInRange("a", F) + " " + where + "\n"
+                + "WHERE " + groupCol + " IS NOT NULL AND " + firstInRange("a", F) + " " + where
+                + (groupCond.isEmpty() ? "" : " " + groupCond) + "\n"
                 + "GROUP BY " + groupCol;
         List<Map<String, Object>> rows = new ArrayList<>();
         for (Map<String, Object> r : db.iemr(sql, params)) {
