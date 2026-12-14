@@ -24,10 +24,11 @@ package com.iemr.tbmja.service.clinicalassessment;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -36,7 +37,7 @@ import org.springframework.http.HttpStatus;
 
 import com.iemr.tbmja.dto.clinicalassessment.CampResponse;
 import com.iemr.tbmja.exception.ForbiddenException;
-import com.iemr.tbmja.repo.iemr.DoctorAccessRepo.Camp;
+import com.iemr.tbmja.repo.iemr.DoctorAccessRepo.Access;
 import com.iemr.tbmja.repo.iemr.DoctorAccessRepo;
 
 class DoctorAccessServiceTest {
@@ -50,8 +51,17 @@ class DoctorAccessServiceTest {
 		service = new DoctorAccessService(repo);
 	}
 
-	private static Camp camp(int vanID, String name) {
-		return new Camp() {
+	/** A row of the access query: the two checks, and a camp (null vanID: no camp). */
+	private static Access row(long activeDoctor, long roles, Integer vanID, String name) {
+		return new Access() {
+			public Number getActiveDoctor() {
+				return activeDoctor;
+			}
+
+			public Number getSpecialistRoles() {
+				return roles;
+			}
+
 			public Integer getVanID() {
 				return vanID;
 			}
@@ -62,49 +72,61 @@ class DoctorAccessServiceTest {
 		};
 	}
 
+	/** What the query returns for an active doctor with a role and these camps (vanID, name pairs). */
+	private void doctorWithCamps(int userID, Object... camps) {
+		List<Access> rows = new ArrayList<>();
+		for (int i = 0; i < camps.length; i += 2) {
+			rows.add(row(1, 1, (Integer) camps[i], (String) camps[i + 1]));
+		}
+		if (rows.isEmpty()) {
+			rows.add(row(1, 1, null, null));
+		}
+		when(repo.findAccess(userID)).thenReturn(rows);
+	}
+
 	@Test
 	void activeDoctorWithRoleGetsLinkedCamps() {
-		when(repo.countActiveDoctor(2539)).thenReturn(1);
-		when(repo.countClinicalSpecialistRoles(2539)).thenReturn(2);
-		when(repo.findLinkedCamps(2539)).thenReturn(List.of(camp(409, "Stop TB Camp 409"), camp(410, "Stop TB Camp 410")));
+		when(repo.findAccess(2539)).thenReturn(List.of(row(1, 2, 409, "Stop TB Camp 409"),
+				row(1, 2, 410, "Stop TB Camp 410")));
 
 		assertEquals(List.of(new CampResponse(409, "Stop TB Camp 409"), new CampResponse(410, "Stop TB Camp 410")),
 				service.linkedCamps(2539));
+		verify(repo, times(1)).findAccess(2539);
 	}
 
 	@Test
 	void doctorWithNoCampsGetsEmptyList() {
-		when(repo.countActiveDoctor(2539)).thenReturn(1);
-		when(repo.countClinicalSpecialistRoles(2539)).thenReturn(1);
-		when(repo.findLinkedCamps(2539)).thenReturn(List.of());
+		doctorWithCamps(2539);
 
 		assertEquals(List.of(), service.linkedCamps(2539));
 	}
 
 	@Test
 	void deactivatedOrNonDoctorUserIsForbidden() {
-		when(repo.countActiveDoctor(2526)).thenReturn(0);
+		when(repo.findAccess(2526)).thenReturn(List.of(row(0, 1, 409, "A")));
 
 		ForbiddenException e = assertThrows(ForbiddenException.class, () -> service.linkedCamps(2526));
 		assertEquals(HttpStatus.FORBIDDEN, e.getStatus());
 		assertEquals(DoctorAccessService.NOT_A_DOCTOR, e.getMessage());
-		verify(repo, never()).findLinkedCamps(2526);
 	}
 
 	@Test
 	void doctorWithoutActiveRoleIsForbidden() {
-		when(repo.countActiveDoctor(2539)).thenReturn(1);
-		when(repo.countClinicalSpecialistRoles(2539)).thenReturn(0);
+		when(repo.findAccess(2539)).thenReturn(List.of(row(1, 0, 409, "A")));
 
 		assertThrows(ForbiddenException.class, () -> service.linkedCamps(2539));
-		verify(repo, never()).findLinkedCamps(2539);
+	}
+
+	@Test
+	void noRowAtAllIsForbidden() {
+		when(repo.findAccess(2539)).thenReturn(List.of());
+
+		assertThrows(ForbiddenException.class, () -> service.linkedCamps(2539));
 	}
 
 	@Test
 	void allowedCampsAreAllLinkedCampsWithoutVanID() {
-		when(repo.countActiveDoctor(2539)).thenReturn(1);
-		when(repo.countClinicalSpecialistRoles(2539)).thenReturn(1);
-		when(repo.findLinkedCamps(2539)).thenReturn(List.of(camp(409, "A"), camp(410, "B")));
+		doctorWithCamps(2539, 409, "A", 410, "B");
 
 		assertEquals(List.of(409, 410), service.allowedCampIDs(2539, null));
 		assertEquals(List.of(410), service.allowedCampIDs(2539, 410));
@@ -112,9 +134,7 @@ class DoctorAccessServiceTest {
 
 	@Test
 	void scenario46_campNotLinkedIsForbidden() {
-		when(repo.countActiveDoctor(2539)).thenReturn(1);
-		when(repo.countClinicalSpecialistRoles(2539)).thenReturn(1);
-		when(repo.findLinkedCamps(2539)).thenReturn(List.of(camp(409, "A")));
+		doctorWithCamps(2539, 409, "A");
 
 		ForbiddenException e = assertThrows(ForbiddenException.class, () -> service.allowedCampIDs(2539, 999));
 		assertEquals(DoctorAccessService.CAMP_NOT_LINKED, e.getMessage());

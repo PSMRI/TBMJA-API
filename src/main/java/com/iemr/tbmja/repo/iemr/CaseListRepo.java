@@ -37,6 +37,7 @@ import org.springframework.stereotype.Repository;
 import com.iemr.tbmja.dto.clinicalassessment.caselist.CaseCardRow;
 import com.iemr.tbmja.dto.clinicalassessment.caselist.CaseCountsRow;
 import com.iemr.tbmja.dto.clinicalassessment.caselist.CaseListFilter;
+import com.iemr.tbmja.data.enums.CaseSort;
 import com.iemr.tbmja.data.enums.CaseStatus;
 import com.iemr.tbmja.data.enums.CaseTab;
 import com.iemr.tbmja.data.enums.CaseType;
@@ -56,30 +57,56 @@ public class CaseListRepo {
 	 * Details, address and contacts are found by VanSerialNo + VanID first (van-registered beneficiaries),
 	 * else by their own ID; see BeneficiaryDetailsRepo#findProfile.
 	 */
-	private static final String FROM = """
-			  FROM t_clinical_assessment_case c
-			  LEFT JOIN m_van v ON v.VanID = c.VanID
-			  LEFT JOIN m_user u ON u.UserID = c.LockedBy
-			  LEFT JOIN db_identity.i_beneficiarymapping m
-			         ON m.BenMapId = (SELECT MAX(m2.BenMapId) FROM db_identity.i_beneficiarymapping m2
-			                           WHERE m2.BenRegId = c.BenRegID AND m2.Deleted = false)
-			  LEFT JOIN db_identity.i_beneficiarydetails d
-			         ON d.BeneficiaryDetailsId = COALESCE(
+	/*
+	 * Each identity lookup sits in a LATERAL derived table, so MySQL runs it once per case. Written directly in
+	 * the JOIN's ON condition, MySQL ran each one three times per row. Every join is LEFT and on a primary or
+	 * unique key, so leaving out a join the query does not use never changes the rows or their number.
+	 */
+
+	/** The beneficiary's newest identity mapping (m). */
+	static final String JOIN_MAPPING = """
+			  LEFT JOIN LATERAL (SELECT MAX(m2.BenMapId) AS id FROM db_identity.i_beneficiarymapping m2
+			                      WHERE m2.BenRegId = c.BenRegID AND m2.Deleted = false) mk ON TRUE
+			  LEFT JOIN db_identity.i_beneficiarymapping m ON m.BenMapId = mk.id
+			""";
+
+	/** The beneficiary's details (d); needs {@link #JOIN_MAPPING}. */
+	static final String JOIN_DETAILS = """
+			  LEFT JOIN LATERAL (SELECT COALESCE(
 			              (SELECT x.BeneficiaryDetailsId FROM db_identity.i_beneficiarydetails x
 			                WHERE x.VanSerialNo = m.BenDetailsId AND x.VanID = m.VanID LIMIT 1),
-			              m.BenDetailsId)
-			  LEFT JOIN db_identity.i_beneficiaryaddress a
-			         ON a.BenAddressID = COALESCE(
+			              m.BenDetailsId) AS id) dk ON TRUE
+			  LEFT JOIN db_identity.i_beneficiarydetails d ON d.BeneficiaryDetailsId = dk.id
+			""";
+
+	/** The beneficiary's address (a); needs {@link #JOIN_MAPPING}. */
+	static final String JOIN_ADDRESS = """
+			  LEFT JOIN LATERAL (SELECT COALESCE(
 			              (SELECT x.BenAddressID FROM db_identity.i_beneficiaryaddress x
 			                WHERE x.VanSerialNo = m.BenAddressId AND x.VanID = m.VanID LIMIT 1),
-			              m.BenAddressId)
-			  LEFT JOIN db_identity.i_beneficiarycontacts ct
-			         ON ct.BenContactsID = COALESCE(
+			              m.BenAddressId) AS id) ak ON TRUE
+			  LEFT JOIN db_identity.i_beneficiaryaddress a ON a.BenAddressID = ak.id
+			""";
+
+	private static final String JOIN_CONTACTS = """
+			  LEFT JOIN LATERAL (SELECT COALESCE(
 			              (SELECT x.BenContactsID FROM db_identity.i_beneficiarycontacts x
 			                WHERE x.VanSerialNo = m.BenContactsId AND x.VanID = m.VanID LIMIT 1),
-			              m.BenContactsId)
+			              m.BenContactsId) AS id) ck ON TRUE
+			  LEFT JOIN db_identity.i_beneficiarycontacts ct ON ct.BenContactsID = ck.id
+			""";
+
+	private static final String JOIN_REGISTRATION = """
 			  LEFT JOIN db_identity.m_beneficiaryregidmapping rm ON rm.BenRegId = c.BenRegID
 			""";
+
+	/** Everything a case card shows, joined to the case c. */
+	private static final String CARD_JOINS = """
+			  LEFT JOIN m_van v ON v.VanID = c.VanID
+			  LEFT JOIN m_user u ON u.UserID = c.LockedBy
+			""" + JOIN_MAPPING + JOIN_DETAILS + JOIN_ADDRESS + JOIN_CONTACTS + JOIN_REGISTRATION;
+
+	private static final String FROM = " FROM t_clinical_assessment_case c\n" + CARD_JOINS;
 
 	private final NamedParameterJdbcTemplate jdbc;
 
@@ -129,11 +156,15 @@ public class CaseListRepo {
 	/** Number of cases matching the filter, for paging. */
 	public long countPage(CaseListFilter filter) {
 		MapSqlParameterSource params = new MapSqlParameterSource();
-		Long total = jdbc.queryForObject("SELECT COUNT(*) " + FROM + where(filter, params), params, Long.class);
+		Long total = jdbc.queryForObject("SELECT COUNT(*) FROM t_clinical_assessment_case c\n"
+				+ filterJoins(filter, false) + where(filter, params), params, Long.class);
 		return total == null ? 0 : total;
 	}
 
-	/** One page of cases matching the filter. */
+	/**
+	 * One page of cases matching the filter. The page's case IDs are chosen first, joining only what the search and
+	 * sort need; the card's joins then run for those rows only, not for every case of the camps.
+	 */
 	public List<CaseCardRow> findPage(CaseListFilter filter) {
 		MapSqlParameterSource params = new MapSqlParameterSource();
 		String sql = """
@@ -145,10 +176,28 @@ public class CaseListRepo {
 				       c.BenRegID, COALESCE(c.BeneficiaryID, rm.BeneficiaryID) AS BeneficiaryID, d.nikshayId,
 				       d.FirstName, d.MiddleName, d.LastName, d.Gender, d.DOB, d.FatherName, d.SpouseName,
 				       ct.PreferredPhoneNum, ct.PhoneNum1, a.CurrVillage, a.PermVillage, d.residentialArea
-				""" + FROM + where(filter, params) + orderBy(filter) + " LIMIT :size OFFSET :offset";
+				  FROM (SELECT c.CaseID FROM t_clinical_assessment_case c
+				""" + filterJoins(filter, true) + where(filter, params) + orderBy(filter) + """
+				 LIMIT :size OFFSET :offset) pg
+				  JOIN t_clinical_assessment_case c ON c.CaseID = pg.CaseID
+				""" + CARD_JOINS + orderBy(filter);
 		params.addValue("size", filter.getSize());
 		params.addValue("offset", (long) filter.getPage() * filter.getSize());
 		return jdbc.query(sql, params, CaseListRepo::toRow);
+	}
+
+	/**
+	 * The joins the search reads (d, and rm for the AMRIT ID search), and with {@code sorted} the ones the sort reads;
+	 * none for a plain list or count.
+	 */
+	private static String filterJoins(CaseListFilter filter, boolean sorted) {
+		if (filter.getSearch() != null) {
+			return JOIN_MAPPING + JOIN_DETAILS + JOIN_REGISTRATION;
+		}
+		if (sorted && filter.getSort() == CaseSort.NAME_AZ) {
+			return JOIN_MAPPING + JOIN_DETAILS;
+		}
+		return "";
 	}
 
 	/**

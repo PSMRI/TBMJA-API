@@ -21,6 +21,7 @@
  */
 package com.iemr.tbmja.service.clinicalassessment;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import org.springframework.stereotype.Service;
@@ -47,12 +48,25 @@ public class DoctorAccessService {
 
 	/** The caller's linked camps; {@link ForbiddenException} (403) if not an active doctor. */
 	public List<CampResponse> linkedCamps(Integer userID) {
-		if (userID == null || doctorAccessRepo.countActiveDoctor(userID) == 0
-				|| doctorAccessRepo.countClinicalSpecialistRoles(userID) == 0) {
+		if (userID == null) {
 			throw new ForbiddenException(NOT_A_DOCTOR);
 		}
-		return doctorAccessRepo.findLinkedCamps(userID).stream()
-				.map(camp -> new CampResponse(camp.getVanID(), camp.getVanName())).toList();
+		// One query: the two checks ride on every row; with no camp linked there is one row with no van.
+		List<DoctorAccessRepo.Access> rows = doctorAccessRepo.findAccess(userID);
+		if (rows.isEmpty() || isZero(rows.get(0).getActiveDoctor()) || isZero(rows.get(0).getSpecialistRoles())) {
+			throw new ForbiddenException(NOT_A_DOCTOR);
+		}
+		List<CampResponse> camps = new ArrayList<>();
+		for (DoctorAccessRepo.Access row : rows) {
+			if (row.getVanID() != null) {
+				camps.add(new CampResponse(row.getVanID(), row.getVanName()));
+			}
+		}
+		return List.copyOf(camps);
+	}
+
+	private static boolean isZero(Number count) {
+		return count == null || count.longValue() == 0;
 	}
 
 	/**

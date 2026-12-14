@@ -37,29 +37,43 @@ import com.iemr.tbmja.data.iemr.User;
 @org.springframework.stereotype.Repository
 public interface DoctorAccessRepo extends Repository<User, Integer> {
 
-	/** A linked camp: its van ID and name. */
-	interface Camp {
+	/**
+	 * One row of {@link #findAccess}: whether the user is an active doctor, their active role rows, and one linked
+	 * camp (van ID and name), or no camp (null van ID) when they have none.
+	 */
+	interface Access {
+		/** 1 if the user is an active Clinical Specialist doctor, else 0. */
+		Number getActiveDoctor();
+
+		/** Active "Clinical Specialist" role rows of the user. */
+		Number getSpecialistRoles();
+
 		Integer getVanID();
 
 		String getVanName();
 	}
 
-	/** 1 if the user is an active Clinical Specialist doctor, else 0. Same StatusID rule as Common-API login. */
-	@Query(value = "SELECT COUNT(*) FROM m_user WHERE UserID = :userID AND COALESCE(Deleted, false) = false"
-			+ " AND StatusID <= 2 AND IsClinicianSpecialist = true", nativeQuery = true)
-	int countActiveDoctor(@Param("userID") Integer userID);
-
-	/** Active "Clinical Specialist" role rows of the user. */
-	@Query(value = "SELECT COUNT(*) FROM m_userservicerolemapping m JOIN m_role r ON r.RoleID = m.RoleID"
-			+ " WHERE m.UserID = :userID AND COALESCE(m.Deleted, false) = false"
-			+ " AND COALESCE(r.Deleted, false) = false AND r.RoleName = 'Clinical Specialist'", nativeQuery = true)
-	int countClinicalSpecialistRoles(@Param("userID") Integer userID);
-
-	/** Camps (vans) currently linked to the doctor, by name. */
-	@Query(value = "SELECT c.VanID AS vanID, v.VanName AS vanName FROM m_clinical_specialist_camp_mapping c"
-			+ " JOIN m_van v ON v.VanID = c.VanID WHERE c.UserID = :userID AND c.Deleted = false"
-			+ " AND COALESCE(v.Deleted, false) = false ORDER BY v.VanName, c.VanID", nativeQuery = true)
-	List<Camp> findLinkedCamps(@Param("userID") Integer userID);
+	/**
+	 * The access check and the linked camps in one query: one row per camp currently linked to the doctor, by
+	 * name, each carrying the two checks; a single row with a null van ID when no camp is linked. Active doctor:
+	 * the same StatusID rule as Common-API login.
+	 */
+	@Query(value = """
+			SELECT a.active_doctor AS activeDoctor, a.specialist_roles AS specialistRoles,
+			       c.VanID AS vanID, v.VanName AS vanName
+			  FROM (SELECT (SELECT COUNT(*) FROM m_user
+			                 WHERE UserID = :userID AND COALESCE(Deleted, false) = false
+			                   AND StatusID <= 2 AND IsClinicianSpecialist = true) AS active_doctor,
+			               (SELECT COUNT(*) FROM m_userservicerolemapping m JOIN m_role r ON r.RoleID = m.RoleID
+			                 WHERE m.UserID = :userID AND COALESCE(m.Deleted, false) = false
+			                   AND COALESCE(r.Deleted, false) = false
+			                   AND r.RoleName = 'Clinical Specialist') AS specialist_roles) a
+			  LEFT JOIN (m_clinical_specialist_camp_mapping c
+			             JOIN m_van v ON v.VanID = c.VanID AND COALESCE(v.Deleted, false) = false)
+			         ON c.UserID = :userID AND c.Deleted = false
+			 ORDER BY v.VanName, c.VanID
+			""", nativeQuery = true)
+	List<Access> findAccess(@Param("userID") Integer userID);
 
 	/** The user's login name, for CreatedBy / ModifiedBy. */
 	@Query(value = "SELECT UserName FROM m_user WHERE UserID = :userID", nativeQuery = true)
