@@ -98,6 +98,19 @@ class TbFollowUpConsistencyTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    void theListsCarryNoLogicTextItIsInTheExplanation() {
+        Map<String, Object> out = service(fake.reporting()).gapCounts(DashboardFixtures.dated());
+        for (Map<String, Object> one : (List<Map<String, Object>>) out.get("lists")) {
+            for (String k : List.of("formula", "sheetBasis", "conditions", "ageingRule")) {
+                assertFalse(one.containsKey(k), one.get("key") + " " + k);
+            }
+            assertNotNull(one.get("count"));
+            assertNotNull(one.get("ageingFrom"));
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     void sameRunKeepsTheExtras() {
         Map<String, Object> out = service(fake.reporting()).gapCounts(DashboardFixtures.dated());
         assertEquals(OLD_RUN, out.get("reportingAsOf"));

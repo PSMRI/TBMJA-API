@@ -603,7 +603,8 @@ public class TbIndicatorService {
     private static final String PRESUMPTIVE_AGG = "((a.kind = 0 AND a.xpres = 1) OR (a.kind = 1 AND a.xpres = 0))";
 
     /**
-     * How a follow-up list is worked out, in plain words for the user (sent with each list): {@code formula} the
+     * How a follow-up list is worked out, in plain words for the user (sent in the response's explanation, one
+     * metric per list, as the other dashboard APIs; see TbExplanations.followup): {@code formula} the
      * list as indicators of the sheet, {@code sheetBasis} what comes from "Logic and Formulas" and what is the
      * dashboard's own rule, {@code conditions} every condition a person must meet, {@code ageingRule} how the
      * waiting days are counted.
@@ -713,8 +714,6 @@ public class TbIndicatorService {
             one.put("label", g.label());
             one.put("count", Num.l(counts.get(g.key())));
             one.put("rule", g.rule());
-            GapLogic logic = GAP_LOGIC.get(g.key());
-            if (logic != null) one.putAll(logic.toMap());
             one.put("listOutcome", g.key());
             lists.add(one);
         }

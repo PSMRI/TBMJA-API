@@ -286,8 +286,9 @@ final class TbExplanations {
     static Map<String, Object> followup() {
         String records = "Unique people with a TB screening visit in the selected area and dates, each counted once; "
                 + "a step counts as done when any of the person's records shows it.";
-        String date = "People are picked by screening visit date inside the selected date range; their status is as of "
-                + "the last data refresh, whatever its date. Use dates=all for every open item of the campaign." + DATES_DEFAULT;
+        String date = "People are picked by screening visit date inside the selected date range (by registration date "
+                + "with dateBasis=registration); their status is as of the last data refresh, whatever its date. "
+                + "Use dates=all for every open item of the campaign." + DATES_DEFAULT;
         List<Metric> m = new ArrayList<>();
         for (TbIndicatorService.Gap g : TbIndicatorService.GAPS) {
             TbIndicatorService.GapLogic l = TbIndicatorService.GAP_LOGIC.get(g.key());
@@ -300,9 +301,16 @@ final class TbExplanations {
                     .dateRule(date).filterRules(GEO_FILTERS).missingValues(MISSING_RESULT));
             m.add(metric("lists." + g.key() + ".ageing", g.label() + ": days waiting").count()
                     .meaning(l.ageingRule())
+                    .formula("Days waiting = today − " + TbIndicatorService.AGEING_FROM.getOrDefault(g.key(), "lastScreeningDate")
+                            + "; buckets 0-7, 8-14, 15-30, 31+")
                     .recordsCounted("The people in this list's count; the buckets add up to it.")
                     .dateRule(date).filterRules(GEO_FILTERS));
         }
+        m.add(metric("lists.ageingFrom", "Waiting counted from")
+                .meaning("The date each list's waiting days are counted from: lastScreeningDate (the person's last TB "
+                        + "screening visit in the period), tbPositiveDate (first TB Positive result, for noTx) or "
+                        + "drtbDiagnosedDate (first RR/MDR-TB diagnosis, for noDrtbTx). A diagnosis record with no date "
+                        + "falls back to the last screening visit."));
         m.add(metric("lists.over14Days", "Waiting over 14 days").count()
                 .formula("ageing 15-30 + ageing 31+")
                 .meaning("People in the list waiting more than 14 days, counted from the date given in ageingFrom."));

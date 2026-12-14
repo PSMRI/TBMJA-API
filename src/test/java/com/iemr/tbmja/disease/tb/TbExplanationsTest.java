@@ -76,6 +76,28 @@ class TbExplanationsTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void followUpLogicIsInTheExplanation() {
+        Map<String, Map<String, Object>> byId = new LinkedHashMap<>();
+        for (Map<String, Object> x : (List<Map<String, Object>>) TbExplanations.followup().get("metrics")) {
+            byId.put(String.valueOf(x.get("id")), x);
+        }
+        for (TbIndicatorService.Gap g : TbIndicatorService.GAPS) {
+            TbIndicatorService.GapLogic l = TbIndicatorService.GAP_LOGIC.get(g.key());
+            Map<String, Object> count = byId.get("lists." + g.key() + ".count");
+            assertNotNull(count, g.key());
+            assertEquals(l.formula(), count.get("formula"), g.key());
+            assertTrue(String.valueOf(count.get("meaning")).contains(l.sheetBasis()), g.key());
+            for (String c : l.conditions()) assertTrue(String.valueOf(count.get("eligibility")).contains(c), g.key());
+            Map<String, Object> ageing = byId.get("lists." + g.key() + ".ageing");
+            assertEquals(l.ageingRule(), ageing.get("meaning"), g.key());
+            assertNotNull(ageing.get("formula"), g.key());
+        }
+        assertTrue(String.valueOf(byId.get("lists.noTx.ageing").get("formula")).contains("tbPositiveDate"));
+        assertNotNull(byId.get("lists.ageingFrom"));
+    }
+
+    @Test
     void indicatorIdsAreTheIndicatorCodes() {
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> metrics = (List<Map<String, Object>>) TbExplanations.indicators().get("metrics");
