@@ -268,10 +268,57 @@ final class TbExplanations {
                 .recordsCounted(people).dateRule(SCREEN_DATE_RESULTS).filterRules(areas).missingValues(missing));
         m.add(metric("rows.id", "Area id")
                 .meaning("The area's id, the same id the filters use, so a row can be opened to see the level below."));
+        m.add(metric("rows.mopUpRequired", "Mop-up required")
+                .meaning("True when the area's coverage is below mopUpThreshold percent: a mop-up screening round is needed.")
+                .formula("Coverage below mopUpThreshold")
+                .missingValues("Null when coverage is null (nobody enumerated)."));
+        m.add(metric("mopUpThreshold", "Mop-up threshold")
+                .meaning("The coverage percent below which an area needs a mop-up round. Set by the server (default 85)."));
         return Explanation.of(
                 "Screening, coverage and TB yield for each area one level below the selected area.",
                 "Coverage = Screened ÷ Enumerated × 100. Yield per lakh = TB detected ÷ Screened × 100,000.",
                 SOURCE, m);
+    }
+
+    // ------------------------------------------------------------------ follow-up (Needs action)
+
+    /** GET /api/dashboard/followup: each list's count and ageing, and the district / team splits. */
+    static Map<String, Object> followup() {
+        String records = "Unique people with a TB screening visit in the selected area and dates, each counted once; "
+                + "a step counts as done when any of the person's records shows it.";
+        String date = "People are picked by screening visit date inside the selected date range; their status is as of "
+                + "the last data refresh, whatever its date. Use dates=all for every open item of the campaign." + DATES_DEFAULT;
+        List<Metric> m = new ArrayList<>();
+        for (TbIndicatorService.Gap g : TbIndicatorService.GAPS) {
+            TbIndicatorService.GapLogic l = TbIndicatorService.GAP_LOGIC.get(g.key());
+            if (l == null) continue;
+            m.add(metric("lists." + g.key() + ".count", g.label()).count()
+                    .meaning(g.rule() + " " + l.sheetBasis())
+                    .formula(l.formula())
+                    .recordsCounted(records)
+                    .eligibility(String.join(" ", l.conditions()))
+                    .dateRule(date).filterRules(GEO_FILTERS).missingValues(MISSING_RESULT));
+            m.add(metric("lists." + g.key() + ".ageing", g.label() + ": days waiting").count()
+                    .meaning(l.ageingRule())
+                    .recordsCounted("The people in this list's count; the buckets add up to it.")
+                    .dateRule(date).filterRules(GEO_FILTERS));
+        }
+        m.add(metric("lists.over14Days", "Waiting over 14 days").count()
+                .formula("ageing 15-30 + ageing 31+")
+                .meaning("People in the list waiting more than 14 days, counted from the date given in ageingFrom."));
+        m.add(metric("byDistrict", "Follow-up lists by district").count()
+                .meaning("Each list's count per district of the person's permanent address, biggest total first.")
+                .recordsCounted(records).dateRule(date).filterRules(GEO_FILTERS)
+                .missingValues("Null with a camp status filter or dateBasis=registration."));
+        m.add(metric("teamBacklog", "Follow-up lists by block team").count()
+                .meaning("Each list's count per camp team (van) that registered the person, biggest total first.")
+                .recordsCounted(records).dateRule(date).filterRules(GEO_FILTERS)
+                .missingValues("Null with a camp status filter or dateBasis=registration."));
+        return Explanation.of(
+                "People stuck between two steps of the TB cascade, who need follow-up, with how long they have been waiting.",
+                "TB not on treatment = 2.0 − 3.0. RR/MDR-TB not on DR-TB treatment = 4.1 − 5.0. Presumptive without "
+                        + "sputum or chest X-ray = 1.2 with that step not recorded. NAAT pending = sputum recorded with no result.",
+                SOURCE + "; the steps not in the sheet are the dashboard's own rules", m);
     }
 
     // ------------------------------------------------------------------ matrix

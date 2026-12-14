@@ -35,6 +35,14 @@ public class Filters {
     public String dates = "";
     /** Camp statuses to keep, comma separated (CONDUCTED, ONGOING). "" = any. */
     public String campStatus = "";
+    /**
+     * Which date from / to are matched on: {@link #SCREENING} (the TB screening visit date) or
+     * {@link #REGISTRATION} (the person's registration date). "" = each API's own date, as before.
+     */
+    public String dateBasis = "";
+
+    public static final String SCREENING = "screening";
+    public static final String REGISTRATION = "registration";
 
     /** One camp's team and dates: a record counts when its van and date fall inside one. */
     /** A matching camp: its van and village, and its first and last visit day (a bound, not every day in it). */
@@ -55,6 +63,12 @@ public class Filters {
     public static String dateStr(Object v) {
         String s = v == null ? "" : String.valueOf(v).trim();
         return DAY.matcher(s).matches() ? s : "";
+    }
+
+    /** "screening" / "registration" (any case); anything else = "" (each API's own date). */
+    public static String dateBasis(Object v) {
+        String s = v == null ? "" : String.valueOf(v).trim().toLowerCase(java.util.Locale.ROOT);
+        return SCREENING.equals(s) || REGISTRATION.equals(s) ? s : "";
     }
 
     private static String str(Map<String, ?> query, String key) {
@@ -84,6 +98,7 @@ public class Filters {
         f.outcome = str(query, "outcome").trim();
         f.dates = str(query, "dates").trim();
         f.campStatus = str(query, "campStatus").trim();
+        f.dateBasis = dateBasis(str(query, "dateBasis"));
         return f;
     }
 
@@ -106,6 +121,7 @@ public class Filters {
         f.outcome = outcome;
         f.dates = dates;
         f.campStatus = campStatus;
+        f.dateBasis = dateBasis;
         f.campWindows = campWindows == null ? null : new ArrayList<>(campWindows);
         f.defaultDates = defaultDates;
         f.denyGeo = denyGeo;
@@ -127,14 +143,20 @@ public class Filters {
         return scopeStates != null && !scopeStates.isEmpty();
     }
 
-    /** cache.js filterCacheKey(name, F). */
+    /** True when a from or to date is set. */
+    public boolean dated() {
+        return !from.isEmpty() || !to.isEmpty();
+    }
+
+    /** cache.js filterCacheKey(name, F); a dateBasis is appended only when set, so the old keys stay the same. */
     public String cacheKey(String name) {
         return String.join("|",
                 name, state, district, tu, facility, village, team, from, to,
                 denyGeo ? "1" : "0",
                 scopeStates == null ? "" : String.join(",", scopeStates.stream().map(String::valueOf).toList()),
                 scopeTeams == null ? "" : "t" + String.join(",", scopeTeams.stream().map(String::valueOf).toList()),
-                campWindows == null ? "" : "c" + campStatus + ":" + campWindows.hashCode());
+                campWindows == null ? "" : "c" + campStatus + ":" + campWindows.hashCode())
+                + (dateBasis.isEmpty() ? "" : "|b:" + dateBasis);
     }
 
     // Getters for templates (Thymeleaf reads bean properties).
@@ -154,4 +176,5 @@ public class Filters {
     public boolean isDenyGeo() { return denyGeo; }
     public String getDates() { return dates; }
     public String getCampStatus() { return campStatus; }
+    public String getDateBasis() { return dateBasis; }
 }

@@ -317,7 +317,9 @@ public class TbIndicatorService {
             Map<String, Object> params = new LinkedHashMap<>();
             String sql = sputumReportingSql(F, params)
                     .replace("SELECT COUNT(*) n\n", "SELECT DATE_FORMAT(p.visit, '%Y-%m') month, COUNT(*) n\n")
-                    .replace("  SELECT sc.ben_reg_id ben\n", "  SELECT sc.ben_reg_id ben, MIN(sc.visit_date) visit\n")
+                    .replace("  SELECT sc.ben_reg_id ben\n", "  SELECT sc.ben_reg_id ben, " + (Reporting.byRegistration(F)
+                            ? "(SELECT MIN(rm.created_date) FROM " + reporting.table("tbmja_fact_ben_map") + " rm WHERE rm.ben_reg_id = sc.ben_reg_id)"
+                            : "MIN(sc.visit_date)") + " visit\n")
                     + "\nGROUP BY 1";
             Map<String, Object> m = new LinkedHashMap<>();
             for (Map<String, Object> r : db.iemr(sql, params)) {
@@ -494,7 +496,8 @@ public class TbIndicatorService {
 
     /** {@link #breakdown} on db_reporting: each person's area from their mapping row (tbmja_fact_ben_map). */
     String areaReportingSql(Filters F, AreaLevel level, Map<String, Object> params) {
-        String where = reporting.mapWhere(F, "m", params);
+        // dateBasis=registration: the people registered in the period, their screening rows on any date
+        String where = reporting.mapWhere(F, "m", params) + " " + Reporting.regDate("m", F);
         return AREA_SUMS
                 + "FROM (\n"
                 + "  SELECT m.ben_reg_id ben, MAX(m." + level.mapCol() + ") id\n"
@@ -505,7 +508,7 @@ public class TbIndicatorService {
                 + "LEFT JOIN (\n"
                 + "  SELECT sc.ben_reg_id ben, MAX(sc.sym_yes) sym, MAX(sc.asym_yes) asym\n"
                 + "  FROM " + reporting.table("tbmja_fact_tb_screen") + " sc\n"
-                + "  WHERE 1 = 1 " + GeoService.dateSql("sc.visit_date", F) + "\n"
+                + "  WHERE 1 = 1 " + Reporting.screenDate("sc.visit_date", F) + "\n"
                 + "  GROUP BY sc.ben_reg_id\n"
                 + ") p ON p.ben = g.ben\n"
                 + "LEFT JOIN " + reporting.table("tbmja_fact_ben") + " s ON s.ben_reg_id = g.ben\n"
@@ -599,6 +602,66 @@ public class TbIndicatorService {
     /** Presumptive TB (1.2) on tbmja_agg_screen_day, as {@link #AGG}. */
     private static final String PRESUMPTIVE_AGG = "((a.kind = 0 AND a.xpres = 1) OR (a.kind = 1 AND a.xpres = 0))";
 
+    /**
+     * How a follow-up list is worked out, in plain words for the user (sent with each list): {@code formula} the
+     * list as indicators of the sheet, {@code sheetBasis} what comes from "Logic and Formulas" and what is the
+     * dashboard's own rule, {@code conditions} every condition a person must meet, {@code ageingRule} how the
+     * waiting days are counted.
+     */
+    public record GapLogic(String formula, String sheetBasis, List<String> conditions, String ageingRule) {
+        public Map<String, Object> toMap() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("formula", formula);
+            m.put("sheetBasis", sheetBasis);
+            m.put("conditions", conditions);
+            m.put("ageingRule", ageingRule);
+            return m;
+        }
+    }
+
+    private static final String SCREENED_IN_PERIOD = "Has a TB screening visit in the selected area and dates "
+            + "(use dates=all for the whole campaign).";
+    private static final String PRESUMPTIVE = "Presumptive TB (1.2): reported TB symptoms in screening, or chest X-ray "
+            + "result is TB Presumptive or Positive.";
+    private static final String AGE_SCREEN = "Days since the person's last TB screening visit counted in the list "
+            + "(they are not diagnosed yet, so there is no diagnosis date), in buckets 0-7, 8-14, 15-30 and 31+ days.";
+
+    /** {@link GapLogic} of each follow-up list, by key. */
+    public static final Map<String, GapLogic> GAP_LOGIC = Map.of(
+            "noSputum", new GapLogic("1.2 with no sputum sample recorded",
+                    "Presumptive TB (1.2) is from the Logic and Formulas sheet; \"no sputum sample\" is the dashboard's own rule (not in the sheet).",
+                    List.of(SCREENED_IN_PERIOD, PRESUMPTIVE,
+                            "No sputum sample on any of the person's records: not marked sputum collected, no sputum submission "
+                                    + "or collection date, and no sputum / Truenat result."),
+                    AGE_SCREEN),
+            "noCxr", new GapLogic("1.2 with no chest X-ray recorded",
+                    "Presumptive TB (1.2) is from the Logic and Formulas sheet; \"no chest X-ray\" is the dashboard's own rule (not in the sheet).",
+                    List.of(SCREENED_IN_PERIOD, PRESUMPTIVE,
+                            "No chest X-ray on any of the person's records: not marked X-ray done (suspected TB or digital "
+                                    + "X-ray) and no X-ray result."),
+                    AGE_SCREEN),
+            "noNaat", new GapLogic("Sputum sample recorded with no NAAT (Truenat) result",
+                    "The dashboard's own rule (not in the Logic and Formulas sheet).",
+                    List.of(SCREENED_IN_PERIOD,
+                            "A sputum sample is recorded: marked sputum collected, a sputum submission or collection date, "
+                                    + "or a sputum / Truenat result.",
+                            "No sputum / Truenat (NAAT) result on any of the person's records."),
+                    AGE_SCREEN),
+            "noDrtbTx", new GapLogic("4.1 − 5.0",
+                    "From the Logic and Formulas sheet: RR/MDR-TB diagnosed (4.1) less RR/MDR-TB started on treatment (5.0).",
+                    List.of(SCREENED_IN_PERIOD,
+                            "RR/MDR-TB diagnosed (4.1): drug-resistant TB confirmed on a suspected-TB record.",
+                            "No treatment start date on any of the person's confirmed-case records (not counted in 5.0)."),
+                    "Days since the person was first recorded as RR/MDR-TB diagnosed (the visit date of that record; the last "
+                            + "screening visit if it has none), in buckets 0-7, 8-14, 15-30 and 31+ days."),
+            "noTx", new GapLogic("2.0 − 3.0",
+                    "From the Logic and Formulas sheet: TB detected (2.0) less bacteriologically confirmed TB started on treatment (3.0).",
+                    List.of(SCREENED_IN_PERIOD,
+                            "TB detected (2.0): sputum test result is TB Positive on a suspected-TB record.",
+                            "No treatment start date on any of the person's confirmed-case records (not counted in 3.0)."),
+                    "Days since the person's first TB Positive result (the visit date of that record; the last screening "
+                            + "visit if it has none), in buckets 0-7, 8-14, 15-30 and 31+ days."));
+
     public static final List<Gap> GAPS = List.of(
             new Gap("noSputum", "Presumptive TB, sputum not collected",
                     "Presumptive TB (1.2) with no record of a sputum sample: sputum collected, a sputum submission or"
@@ -650,6 +713,8 @@ public class TbIndicatorService {
             one.put("label", g.label());
             one.put("count", Num.l(counts.get(g.key())));
             one.put("rule", g.rule());
+            GapLogic logic = GAP_LOGIC.get(g.key());
+            if (logic != null) one.putAll(logic.toMap());
             one.put("listOutcome", g.key());
             lists.add(one);
         }
@@ -658,6 +723,7 @@ public class TbIndicatorService {
             Map<String, Object> ageing = extra == null ? null : asMap(asMap(extra.get("ageing")).get(k));
             one.put("over14Days", ageing == null ? null : Num.l(ageing.get("15-30")) + Num.l(ageing.get("31+")));
             one.put("ageing", ageing);
+            one.put("ageingFrom", AGEING_FROM.getOrDefault(k, "lastScreeningDate"));
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("lists", lists);
@@ -702,7 +768,7 @@ public class TbIndicatorService {
      * camp team (teamBacklog). byDistrict and teamBacklog are null with a camp-status limit (not pre-computed).
      */
     private Map<String, Object> gapExtras(Filters F) {
-        return cache.filterMap("tb:gaps:extra:v2", F, () -> reporting.attempt("tb.gaps.extra", () -> {
+        return cache.filterMap("tb:gaps:extra:v3", F, () -> reporting.attempt("tb.gaps.extra", () -> {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("reportingAsOf", reporting.asOf());
             Map<String, Object> params = new LinkedHashMap<>();
@@ -722,15 +788,43 @@ public class TbIndicatorService {
         }));
     }
 
+    /**
+     * The date each follow-up list's ageing counts from ({@link #AGEING_FROM} names it in the response):
+     * noTx from the TB positive date (first tb_suspected row with sputum_test_result = 'TB Positive', the row
+     * of indicator 2.0), noDrtbTx from the RR/MDR-TB diagnosed date (first row with is_drtb_confirmed = 1, 4.1),
+     * the lists before diagnosis from the last screening visit in the period. A diagnosis row with no visit_date
+     * falls back to the last screening visit.
+     */
+    private static String ageingFrom(String gapKey) {
+        return switch (gapKey) {
+            case "noTx" -> "COALESCE(dx.pos_day, p.last)";
+            case "noDrtbTx" -> "COALESCE(dx.drtb_day, p.last)";
+            default -> "p.last";
+        };
+    }
+
+    /** Response value of "ageingFrom" per follow-up list (see {@link #ageingFrom}). */
+    static final Map<String, String> AGEING_FROM = Map.of(
+            "noTx", "tbPositiveDate", "noDrtbTx", "drtbDiagnosedDate");
+
     /** One SUM per follow-up list and ageing bucket over the per-person rows of {@link #reportingSql}. */
     String gapAgeingSql(Filters F, Map<String, Object> params) {
         String base = reportingSql(F, params);
         String from = base.substring(sumsSql().length())
-                .replace("MAX(sc.hist) hist\n", "MAX(sc.hist) hist, MAX(DATE(sc.visit_date)) last\n");
-        String days = "DATEDIFF(CURDATE(), p.last)";
-        String[] bucket = {days + " <= 7", days + " BETWEEN 8 AND 14", days + " BETWEEN 15 AND 30", days + " > 30"};
+                .replace("MAX(sc.hist) hist\n", "MAX(sc.hist) hist, MAX(DATE(sc.visit_date)) last\n")
+                // each person's first TB positive and first RR/MDR-TB diagnosed day (tb_suspected.visit_date)
+                + "\nLEFT JOIN (\n"
+                + "  SELECT sp.benRegID ben,\n"
+                + "         MIN(CASE WHEN sp.sputum_test_result = 'TB Positive' THEN DATE(sp.visit_date) END) pos_day,\n"
+                + "         MIN(CASE WHEN sp.is_drtb_confirmed = 1 THEN DATE(sp.visit_date) END) drtb_day\n"
+                + "  FROM " + reporting.table("tbmja_fact_tb_suspected") + " sp\n"
+                + "  WHERE sp.benRegID IS NOT NULL AND (sp.sputum_test_result = 'TB Positive' OR sp.is_drtb_confirmed = 1)\n"
+                + "  GROUP BY sp.benRegID\n"
+                + ") dx ON dx.ben = p.ben";
         List<String> sums = new ArrayList<>();
         for (Gap g : GAPS) {
+            String days = "DATEDIFF(CURDATE(), " + ageingFrom(g.key()) + ")";
+            String[] bucket = {days + " <= 7", days + " BETWEEN 8 AND 14", days + " BETWEEN 15 AND 30", days + " > 30"};
             for (int i = 0; i < bucket.length; i++) {
                 sums.add("COALESCE(SUM((" + g.person() + ") AND " + bucket[i] + "), 0) " + g.key() + "_" + i);
             }
@@ -745,6 +839,8 @@ public class TbIndicatorService {
      */
     private List<Map<String, Object>> gapGroups(Filters F, String groupCol, String join, String groupCond,
                                                 String idKey, String nameKey) {
+        // the screening-day table cannot be limited by registration date
+        if (Reporting.byRegistration(F)) return null;
         Map<String, Object> params = new LinkedHashMap<>();
         String where = reporting.aggWhere(F, "a", params);
         if (where == null) return null;
@@ -780,6 +876,7 @@ public class TbIndicatorService {
 
     /** {@link #gapCounts} as sums over tbmja_agg_screen_day; null when F needs the per-person tables. */
     String gapAggSql(Filters F, Map<String, Object> params) {
+        if (Reporting.byRegistration(F)) return null;
         String where = reporting.aggWhere(F, "a", params);
         if (where == null) return null;
         List<String> sums = new ArrayList<>();
@@ -820,8 +917,8 @@ public class TbIndicatorService {
                 + "  SELECT sc.ben_reg_id ben\n"
                 + "  FROM " + reporting.table("tbmja_fact_tb_screen") + " sc\n"
                 + "  WHERE EXISTS (SELECT 1 FROM " + reporting.table("tbmja_fact_ben_map") + " m\n"
-                + "                WHERE m.ben_reg_id = sc.ben_reg_id " + where + ")\n"
-                + "    " + GeoService.dateSql("sc.visit_date", F) + "\n"
+                + "                WHERE m.ben_reg_id = sc.ben_reg_id " + where + " " + Reporting.regDate("m", F) + ")\n"
+                + "    " + Reporting.screenDate("sc.visit_date", F) + "\n"
                 + "  GROUP BY sc.ben_reg_id\n"
                 + ") p\n"
                 + "WHERE EXISTS (SELECT 1 FROM " + reporting.table("tbmja_fact_tb_suspected") + " sp\n"
@@ -992,15 +1089,17 @@ public class TbIndicatorService {
 
     /** {@link #reportingSql} per (month, sex, age): sex and birth date from the person's mapping row. */
     String breakdownReportingSql(Filters F, Map<String, Object> params) {
-        String where = reporting.mapWhere(F, "m", params);
+        String where = reporting.mapWhere(F, "m", params) + " " + Reporting.regDate("m", F);
+        // month and age: of the registration day when by registration date, else of the first screening
+        String visit = Reporting.byRegistration(F) ? "MIN(m.created_date)" : "MIN(sc.visit_date)";
         return breakdownSelect()
                 + "FROM (\n"
                 + "  SELECT sc.ben_reg_id ben, MAX(sc.sym_yes) sym, MAX(sc.asym_yes) asym, MAX(sc.hist) hist,\n"
-                + "         MIN(sc.visit_date) visit, MAX(m.gender) gender, MAX(m.dob) dob\n"
+                + "         " + visit + " visit, MAX(m.gender) gender, MAX(m.dob) dob\n"
                 + "  FROM " + reporting.table("tbmja_fact_tb_screen") + " sc\n"
                 + "  JOIN " + reporting.table("tbmja_fact_ben_map") + " m ON m.ben_reg_id = sc.ben_reg_id\n"
                 + "  WHERE 1 = 1 " + where + "\n"
-                + "    " + GeoService.dateSql("sc.visit_date", F) + "\n"
+                + "    " + Reporting.screenDate("sc.visit_date", F) + "\n"
                 + "  GROUP BY sc.ben_reg_id\n"
                 + ") p\n"
                 + "LEFT JOIN " + reporting.table("tbmja_fact_ben") + " s ON s.ben_reg_id = p.ben\n"
@@ -1047,8 +1146,8 @@ public class TbIndicatorService {
                 + "  SELECT sc.ben_reg_id ben, MAX(sc.sym_yes) sym, MAX(sc.asym_yes) asym, MAX(sc.hist) hist\n"
                 + "  FROM " + reporting.table("tbmja_fact_tb_screen") + " sc\n"
                 + "  WHERE EXISTS (SELECT 1 FROM " + reporting.table("tbmja_fact_ben_map") + " m\n"
-                + "                WHERE m.ben_reg_id = sc.ben_reg_id " + where + ")\n"
-                + "    " + GeoService.dateSql("sc.visit_date", F) + "\n"
+                + "                WHERE m.ben_reg_id = sc.ben_reg_id " + where + " " + Reporting.regDate("m", F) + ")\n"
+                + "    " + Reporting.screenDate("sc.visit_date", F) + "\n"
                 + "  GROUP BY sc.ben_reg_id\n"
                 + ") p\n"
                 + "LEFT JOIN " + reporting.table("tbmja_fact_ben") + " s ON s.ben_reg_id = p.ben\n"
@@ -1083,6 +1182,7 @@ public class TbIndicatorService {
      * that kind in the period. Null when F needs the per-person tables (camp window).
      */
     String aggSql(Filters F, Map<String, Object> params) {
+        if (Reporting.byRegistration(F)) return null;
         String where = reporting.aggWhere(F, "a", params);
         if (where == null) return null;
         List<String> sums = new ArrayList<>();

@@ -133,7 +133,7 @@ public class DiseaseDashboardController extends BaseApiController {
      */
     @GetMapping({"/api/dashboard/followup", "/api/{disease}/dashboard/followup"})
     public ResponseEntity<Object> followUp(HttpServletRequest req, @PathVariable(required = false) String disease) {
-        return respond(req, () -> program(disease).followUp(filters(req)));
+        return respond(req, () -> explained(disease, "followup", program(disease).followUp(filters(req))));
     }
 
     @GetMapping({"/api/dashboard/unscreened", "/api/{disease}/dashboard/unscreened"})

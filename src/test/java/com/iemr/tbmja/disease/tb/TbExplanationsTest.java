@@ -27,7 +27,7 @@ class TbExplanationsTest {
         TbDiseaseProgram tb = new TbDiseaseProgram(null, null, null);
         Map<String, Map<String, Object>> m = new LinkedHashMap<>();
         for (String v : List.of("outcomes", "indicators", "matrix", "unscreened", "weekly", "analysis",
-                "registrations", "households", "coverage", "village-summary", "breakdown")) {
+                "registrations", "households", "coverage", "village-summary", "breakdown", "followup")) {
             m.put(v, tb.explanation(v));
         }
         m.put("camps", GeoExplanations.camps());
@@ -60,6 +60,19 @@ class TbExplanationsTest {
         String s = (String) v;
         assertFalse(s.isBlank(), view + " empty text");
         assertFalse(s.contains("<") || s.contains("**") || s.contains("`"), view + " markup: " + s);
+    }
+
+    @Test
+    void everyFollowUpListHasItsLogic() {
+        for (TbIndicatorService.Gap g : TbIndicatorService.GAPS) {
+            TbIndicatorService.GapLogic l = TbIndicatorService.GAP_LOGIC.get(g.key());
+            assertNotNull(l, g.key());
+            for (Object v : l.toMap().values()) assertNotNull(v, g.key());
+            assertFalse(l.conditions().isEmpty(), g.key());
+            for (String c : l.conditions()) checkText(g.key(), c);
+        }
+        assertEquals("2.0 − 3.0", TbIndicatorService.GAP_LOGIC.get("noTx").formula());
+        assertEquals("4.1 − 5.0", TbIndicatorService.GAP_LOGIC.get("noDrtbTx").formula());
     }
 
     @Test

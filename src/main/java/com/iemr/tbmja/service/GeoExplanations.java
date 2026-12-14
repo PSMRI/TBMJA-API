@@ -59,6 +59,13 @@ public final class GeoExplanations {
         m.add(metric("summary.teams", "Camp teams").count()
                 .meaning("Number of different camp teams that ran at least one camp.")
                 .recordsCounted(CAMP_RECORDS).dateRule(CAMP_DATE).filterRules(AREA).missingValues(CAMP_MISSING));
+        m.add(metric("sync.staleTeams", "Block teams not synced").count()
+                .meaning("Camp teams with at least one camp whose data is not on the central server yet: an ongoing camp "
+                        + "with no sync for staleHours hours, or a finished camp whose team has not synced since the camp's last day.")
+                .recordsCounted(CAMP_RECORDS).dateRule(CAMP_DATE).filterRules(AREA)
+                .missingValues("Teams that never synced are counted in teamsNeverSynced, not here."));
+        m.add(metric("sync.staleTeamIds", "Ids of block teams not synced")
+                .meaning("The camp team (van) ids counted in staleTeams."));
         m.add(metric("summary.people", "People seen").count()
                 .formula("Sum of People seen over all camps")
                 .meaning("People seen at the camps, added up over the camps; a person seen at two camps counts twice.")

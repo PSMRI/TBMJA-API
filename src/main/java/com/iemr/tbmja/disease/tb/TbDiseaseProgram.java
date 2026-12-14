@@ -113,6 +113,7 @@ public class TbDiseaseProgram extends AbstractDiseaseProgram {
             case "coverage" -> TbExplanations.coverage();
             case "village-summary" -> TbExplanations.villageSummary();
             case "breakdown" -> TbExplanations.breakdown();
+            case "followup" -> TbExplanations.followup();
             default -> null;
         };
     }

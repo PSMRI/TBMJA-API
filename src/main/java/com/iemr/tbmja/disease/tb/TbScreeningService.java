@@ -662,13 +662,16 @@ public class TbScreeningService {
                 "band", com.iemr.tbmja.reporting.Reporting.ageBand("MAX(m.dob)", "COALESCE(MIN(s.visit_date), MAX(m.created_date), CURDATE())"),
                 "screen", reporting.table("tbmja_fact_tb_screen"),
                 "map", reporting.table("tbmja_fact_ben_map"), "ben", reporting.table("tbmja_fact_ben"),
-                "where", where, "dates", GeoService.dateSql("m.created_date", F));
+                // dateBasis=screening: people with a screening row in the period, else registered in it (as before)
+                "where", where, "dates", GeoService.dateSql(Reporting.byScreening(F) ? "s.visit_date" : "m.created_date", F));
         Map<String, Object> row = first(db.iemr(sql, p));
         return row != null ? row : new LinkedHashMap<>();
     }
 
     /** {@link #analysisSliceReporting} as SUMs over tbmja_agg_analysis. Null with a camp-window limit. */
     Map<String, Object> analysisSliceAgg(Filters F) {
+        // the table is per registration day: dateBasis=screening reads the per-person rows
+        if (Reporting.byScreening(F)) return null;
         Map<String, Object> p = new LinkedHashMap<>();
         String where = reporting.aggWhere(F, "a", p);
         if (where == null) return null;
@@ -876,6 +879,15 @@ public class TbScreeningService {
     }
 
     /**
+     * {@link #reportingRegFrom} for the beneficiary list: with dateBasis=screening, the people with a screening row
+     * in the period instead of those registered in it.
+     */
+    private String reportingListFrom(Filters F, Map<String, Object> p) {
+        return "FROM " + reporting.table("tbmja_fact_ben_map") + " m\n\n"
+                + "WHERE 1 = 1 " + reporting.mapWhere(F, "m", p) + " " + reporting.regOrScreenDate("m", F);
+    }
+
+    /**
      * One page of a breakdown: "SELECT cols groupFrom ORDER BY d DESC, n DESC, keys" with the same paging and
      * row shape as the live breakdowns ({@code keys} after "d", then "n").
      */
@@ -1013,7 +1025,10 @@ public class TbScreeningService {
     /** {@link #computeWeeklyScreened} from db_reporting. */
     private List<Map<String, Object>> weeklyReporting(Filters F) {
         Map<String, Object> p = new LinkedHashMap<>();
-        String when = "COALESCE(s.visit_date, m.created_date)";
+        // dateBasis: weeks and period on that one date; none = as before (screening week, registration period)
+        boolean byReg = Reporting.byRegistration(F);
+        boolean byScr = Reporting.byScreening(F);
+        String when = byReg ? "m.created_date" : byScr ? "s.visit_date" : "COALESCE(s.visit_date, m.created_date)";
         String sql = "SELECT YEARWEEK(" + when + ", 1) yw, MIN(DATE(" + when + ")) weekStart, COUNT(DISTINCT m.ben_reg_id) n,\n"
                 + "       COUNT(DISTINCT CASE WHEN b.cxr = 1 THEN m.ben_reg_id END) cxr,\n"
                 + "       COUNT(DISTINCT CASE WHEN s.sym_yes = 1 OR b.xpres = 1 THEN m.ben_reg_id END) presumptive,\n"
@@ -1024,7 +1039,7 @@ public class TbScreeningService {
                 + "LEFT JOIN " + reporting.table("tbmja_fact_ben") + " b ON b.ben_reg_id = s.ben_reg_id\n"
                 + "WHERE s.del0 = 1\n"
                 + "  AND " + when + " >= DATE_SUB(CURDATE(), INTERVAL " + Limits.WEEKLY_WEEKS + " WEEK)\n"
-                + "  " + reporting.mapWhere(F, "m", p) + " " + GeoService.dateSql("m.created_date", F) + "\n"
+                + "  " + reporting.mapWhere(F, "m", p) + " " + GeoService.dateSql(byScr ? "s.visit_date" : "m.created_date", F) + "\n"
                 + "GROUP BY YEARWEEK(" + when + ", 1)\nORDER BY yw\nLIMIT " + Limits.WEEKLY_WEEKS;
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> r : db.iemr(sql, p)) out.add(weekRow(r));
@@ -1071,7 +1086,8 @@ public class TbScreeningService {
                 + "         MIN(sc.visit_date) visit, MAX(m.gender) gender, MAX(m.dob) dob\n"
                 + "  FROM " + reporting.table("tbmja_fact_tb_screen") + " sc\n"
                 + "  JOIN " + reporting.table("tbmja_fact_ben_map") + " m ON m.ben_reg_id = sc.ben_reg_id\n"
-                + "  WHERE 1 = 1 " + reporting.mapWhere(F, "m", p) + " " + GeoService.dateSql("sc.visit_date", F) + "\n"
+                + "  WHERE 1 = 1 " + reporting.mapWhere(F, "m", p) + " " + Reporting.regDate("m", F)
+                + " " + Reporting.screenDate("sc.visit_date", F) + "\n"
                 + "  GROUP BY sc.ben_reg_id\n"
                 + ") p\n"
                 + "LEFT JOIN " + reporting.table("tbmja_fact_ben") + " s ON s.ben_reg_id = p.ben";
@@ -1085,6 +1101,8 @@ public class TbScreeningService {
      * or before to. Presumptive (1.2) = sympt in the period OR a.xpres. Null with a camp-window limit.
      */
     Map<String, Object> matrixAgg(Filters F) {
+        // the table is per screening day: dateBasis=registration reads the per-person rows
+        if (Reporting.byRegistration(F)) return null;
         Map<String, Object> p = new LinkedHashMap<>();
         String where = reporting.aggWhere(F, "a", p);
         if (where == null) return null;
@@ -1393,6 +1411,7 @@ public class TbScreeningService {
      * screened ones (first symptom-answer day in the period). Null with a camp-window limit.
      */
     Map<String, Object> unscreenedAgg(Filters F) {
+        if (Reporting.byRegistration(F)) return null;
         Map<String, Object> p = new LinkedHashMap<>();
         String where = reporting.aggWhere(F, "a", p);
         if (where == null) return null;
@@ -1424,7 +1443,8 @@ public class TbScreeningService {
      */
     private List<Map<String, Object>> unscreenedReporting(Filters F) {
         Map<String, Object> p = new LinkedHashMap<>();
-        String where = reporting.mapWhere(F, "m", p);
+        // dateBasis=registration: registered in the period, screened on any date
+        String where = reporting.mapWhere(F, "m", p) + " " + Reporting.regDate("m", F);
         String ns = "scr.ben IS NULL";
         String g = "UPPER(IFNULL(m.gender,''))";
         String sql = tpl("""
@@ -1450,7 +1470,7 @@ public class TbScreeningService {
                 ) scr ON scr.ben = m.ben_reg_id
                 WHERE 1 = 1 ${where}""",
                 "ns", ns, "g", g, "map", reporting.table("tbmja_fact_ben_map"), "ben", reporting.table("tbmja_fact_ben"),
-                "screen", reporting.table("tbmja_fact_tb_screen"), "dates", GeoService.dateSql("sc.visit_date", F), "where", where);
+                "screen", reporting.table("tbmja_fact_tb_screen"), "dates", Reporting.screenDate("sc.visit_date", F), "where", where);
         return db.iemr(sql, p);
     }
 
@@ -1481,7 +1501,7 @@ public class TbScreeningService {
                     : matrixBucketSql(F.group).replace("p.visit", tpl("""
                                     (SELECT MIN(fv.visit_date) FROM ${I}.tb_screening fv
                                      WHERE fv.ben_reg_id = m.BenRegId AND (fv.deleted = 0 OR fv.deleted IS NULL) ${dates})""",
-                                    "dates", GeoService.dateSql("fv.visit_date", F)))
+                                    "dates", Reporting.screenDate("fv.visit_date", F)))
                             .replace("p.gender", "d.Gender").replace("p.dob", "d.DOB")));
         }
         String outcome = F.outcome.isEmpty() && !F.group.isEmpty() ? "scr" : F.outcome;
@@ -1489,7 +1509,7 @@ public class TbScreeningService {
         String screenedIn = tpl("""
                 EXISTS (SELECT 1 FROM ${I}.tb_screening sr
                         WHERE sr.ben_reg_id = m.BenRegId AND (sr.deleted = 0 OR sr.deleted IS NULL) ${dates} ${extra})""",
-                "dates", GeoService.dateSql("sr.visit_date", F), "extra", "${extra}");
+                "dates", Reporting.screenDate("sr.visit_date", F), "extra", "${extra}");
         String symExtra = "AND (sr.sympotomatic = 'Yes' OR sr.asymptomatic = 'Yes')";
         switch (outcome) {
             case "scr" -> parts.add("AND " + screenedIn.replace("${extra}", ""));
@@ -1510,7 +1530,8 @@ public class TbScreeningService {
         boolean byGroup = !F.group.isEmpty() || !F.outcome.isEmpty();
         // A matrix / unscreened click lists people by screening date, not by registration date.
         Filters scopeF = F;
-        if (byGroup) {
+        // dateBasis=registration keeps from / to on the registration date, the outcome then on any screening date
+        if (byGroup && !Reporting.byRegistration(F)) {
             scopeF = F.copy();
             scopeF.from = "";
             scopeF.to = "";
@@ -1601,8 +1622,8 @@ public class TbScreeningService {
      */
     private Map<String, Object> beneficiaryListReporting(Filters F, Filters scopeF, Limits.Window win, boolean byGroup) {
         Map<String, Object> p = new LinkedHashMap<>();
-        String fromWhere = reportingRegFrom(scopeF, "", p) + (byGroup ? " " + listGroupReporting(F, p) : "");
-        Map<String, Object> countRow = byGroup
+        String fromWhere = reportingListFrom(scopeF, p) + (byGroup ? " " + listGroupReporting(F, p) : "");
+        Map<String, Object> countRow = byGroup || Reporting.byScreening(scopeF)
                 ? first(db.iemr("SELECT COUNT(DISTINCT m.ben_reg_id) AS total\n" + fromWhere, p))
                 : registeredCountReporting(scopeF);
         Map<String, Object> meta = Limits.pageMeta(win.page(), win.size(), get(countRow, "total"));
@@ -1687,7 +1708,7 @@ public class TbScreeningService {
      */
     private Map<String, Object> beneficiarySearchReporting(String q, Filters F, Filters scopeF, Limits.Window win, boolean byGroup) {
         Map<String, Object> p = new LinkedHashMap<>();
-        String fromWhere = reportingRegFrom(scopeF, "", p)
+        String fromWhere = reportingListFrom(scopeF, p)
                 + "\n  AND (m.first_name LIKE :q OR m.middle_name LIKE :q OR m.last_name LIKE :q"
                 + " OR CONCAT_WS(' ', m.first_name, m.middle_name, m.last_name) LIKE :q"
                 + " OR CAST(m.ben_reg_id AS CHAR) LIKE :q OR m.perm_village LIKE :q)"
@@ -1724,7 +1745,7 @@ public class TbScreeningService {
                             + " pb WHERE pb.ben_reg_id = m.ben_reg_id AND pb.pregnant = 1)"
                     : matrixBucketSql(F.group).replace("p.visit", "(SELECT MIN(fv.visit_date) FROM "
                                     + reporting.table("tbmja_fact_tb_screen") + " fv WHERE fv.ben_reg_id = m.ben_reg_id "
-                                    + GeoService.dateSql("fv.visit_date", F) + ")")
+                                    + Reporting.screenDate("fv.visit_date", F) + ")")
                             .replace("p.gender", "m.gender").replace("p.dob", "m.dob")));
         }
         String outcome = F.outcome.isEmpty() && !F.group.isEmpty() ? "scr" : F.outcome;
@@ -1732,7 +1753,7 @@ public class TbScreeningService {
         if (!F.from.isEmpty()) p.put("from", F.from);
         if (!F.to.isEmpty()) p.put("to", F.to);
         String screened = "EXISTS (SELECT 1 FROM " + reporting.table("tbmja_fact_tb_screen") + " sr WHERE sr.ben_reg_id = m.ben_reg_id "
-                + GeoService.dateSql("sr.visit_date", F) + "%s)";
+                + Reporting.screenDate("sr.visit_date", F) + "%s)";
         String sym = " AND (sr.sym_yes = 1 OR sr.asym_yes = 1)";
         String flag = " AND EXISTS (SELECT 1 FROM " + ben + " fb WHERE fb.ben_reg_id = m.ben_reg_id AND fb.%s = 1)";
         switch (outcome) {

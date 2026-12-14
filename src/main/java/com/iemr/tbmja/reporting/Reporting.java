@@ -178,6 +178,41 @@ public class Reporting {
         return "AND " + String.join(" AND ", parts);
     }
 
+    // ---------------------------------------------------------------- dateBasis (screening / registration date)
+
+    /** F asks for the registration date (dateBasis=registration) and has a date range. */
+    public static boolean byRegistration(Filters F) {
+        return Filters.REGISTRATION.equals(F.dateBasis) && F.dated();
+    }
+
+    /** F asks for the screening date (dateBasis=screening) and has a date range. */
+    public static boolean byScreening(Filters F) {
+        return Filters.SCREENING.equals(F.dateBasis) && F.dated();
+    }
+
+    /**
+     * The date condition of a query that filters on a screening date column: as before, or "" when F is by
+     * registration date (the query then adds {@link #regDate} on its mapping row instead).
+     */
+    public static String screenDate(String col, Filters F) {
+        return byRegistration(F) ? "" : GeoService.dateSql(col, F);
+    }
+
+    /** "AND m.created_date in the period" when F is by registration date, else "" (mapping alias {@code m}). */
+    public static String regDate(String m, Filters F) {
+        return byRegistration(F) ? GeoService.dateSql(m + ".created_date", F) : "";
+    }
+
+    /**
+     * The date condition of a query that filters on the registration date (mapping alias {@code m}): as before,
+     * or, when F is by screening date, "the person has a live TB screening row in the period".
+     */
+    public String regOrScreenDate(String m, Filters F) {
+        if (!byScreening(F)) return GeoService.dateSql(m + ".created_date", F);
+        return "AND EXISTS (SELECT 1 FROM " + table("tbmja_fact_tb_screen") + " ds WHERE ds.ben_reg_id = " + m
+                + ".ben_reg_id AND ds.del0 = 1 " + GeoService.dateSql("ds.visit_date", F) + ")";
+    }
+
     /**
      * {@link #mapWhere} on a pre-computed table (tbmja_agg_reg_day, tbmja_agg_screen_day; alias a): area by its
      * id columns, team by its van set. Those tables hold no Assam rows. Null when the filters need the
