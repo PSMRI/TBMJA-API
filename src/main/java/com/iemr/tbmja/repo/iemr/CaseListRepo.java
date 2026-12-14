@@ -58,42 +58,42 @@ public class CaseListRepo {
 	 * else by their own ID; see BeneficiaryDetailsRepo#findProfile.
 	 */
 	/*
-	 * Each identity lookup sits in a LATERAL derived table, so MySQL runs it once per case. Written directly in
-	 * the JOIN's ON condition, MySQL ran each one three times per row. Every join is LEFT and on a primary or
-	 * unique key, so leaving out a join the query does not use never changes the rows or their number.
+	 * The joins are split so a query joins only what it reads. Every join is LEFT and on a primary or unique key, so
+	 * leaving out a join the query does not use never changes the rows or their number. The lookups are written as
+	 * subqueries in the ON condition, which works on every MySQL 8 version.
 	 */
 
 	/** The beneficiary's newest identity mapping (m). */
 	static final String JOIN_MAPPING = """
-			  LEFT JOIN LATERAL (SELECT MAX(m2.BenMapId) AS id FROM db_identity.i_beneficiarymapping m2
-			                      WHERE m2.BenRegId = c.BenRegID AND m2.Deleted = false) mk ON TRUE
-			  LEFT JOIN db_identity.i_beneficiarymapping m ON m.BenMapId = mk.id
+			  LEFT JOIN db_identity.i_beneficiarymapping m
+			         ON m.BenMapId = (SELECT MAX(m2.BenMapId) FROM db_identity.i_beneficiarymapping m2
+			                           WHERE m2.BenRegId = c.BenRegID AND m2.Deleted = false)
 			""";
 
 	/** The beneficiary's details (d); needs {@link #JOIN_MAPPING}. */
 	static final String JOIN_DETAILS = """
-			  LEFT JOIN LATERAL (SELECT COALESCE(
+			  LEFT JOIN db_identity.i_beneficiarydetails d
+			         ON d.BeneficiaryDetailsId = COALESCE(
 			              (SELECT x.BeneficiaryDetailsId FROM db_identity.i_beneficiarydetails x
 			                WHERE x.VanSerialNo = m.BenDetailsId AND x.VanID = m.VanID LIMIT 1),
-			              m.BenDetailsId) AS id) dk ON TRUE
-			  LEFT JOIN db_identity.i_beneficiarydetails d ON d.BeneficiaryDetailsId = dk.id
+			              m.BenDetailsId)
 			""";
 
 	/** The beneficiary's address (a); needs {@link #JOIN_MAPPING}. */
 	static final String JOIN_ADDRESS = """
-			  LEFT JOIN LATERAL (SELECT COALESCE(
+			  LEFT JOIN db_identity.i_beneficiaryaddress a
+			         ON a.BenAddressID = COALESCE(
 			              (SELECT x.BenAddressID FROM db_identity.i_beneficiaryaddress x
 			                WHERE x.VanSerialNo = m.BenAddressId AND x.VanID = m.VanID LIMIT 1),
-			              m.BenAddressId) AS id) ak ON TRUE
-			  LEFT JOIN db_identity.i_beneficiaryaddress a ON a.BenAddressID = ak.id
+			              m.BenAddressId)
 			""";
 
 	private static final String JOIN_CONTACTS = """
-			  LEFT JOIN LATERAL (SELECT COALESCE(
+			  LEFT JOIN db_identity.i_beneficiarycontacts ct
+			         ON ct.BenContactsID = COALESCE(
 			              (SELECT x.BenContactsID FROM db_identity.i_beneficiarycontacts x
 			                WHERE x.VanSerialNo = m.BenContactsId AND x.VanID = m.VanID LIMIT 1),
-			              m.BenContactsId) AS id) ck ON TRUE
-			  LEFT JOIN db_identity.i_beneficiarycontacts ct ON ct.BenContactsID = ck.id
+			              m.BenContactsId)
 			""";
 
 	private static final String JOIN_REGISTRATION = """
@@ -162,11 +162,20 @@ public class CaseListRepo {
 	}
 
 	/**
-	 * One page of cases matching the filter. The page's case IDs are chosen first, joining only what the search and
-	 * sort need; the card's joins then run for those rows only, not for every case of the camps.
+	 * One page of cases matching the filter. Without a search, the page's case IDs are chosen first (joining only
+	 * what the sort needs) and the card's joins then run for those rows only, not for every case of the camps. A
+	 * search already joins the beneficiary's details for every case, so it stays one query.
 	 */
 	public List<CaseCardRow> findPage(CaseListFilter filter) {
 		MapSqlParameterSource params = new MapSqlParameterSource();
+		String from;
+		if (filter.getSearch() != null) {
+			from = FROM + where(filter, params) + orderBy(filter) + " LIMIT :size OFFSET :offset";
+		} else {
+			from = " FROM (SELECT c.CaseID FROM t_clinical_assessment_case c\n" + filterJoins(filter, true)
+					+ where(filter, params) + orderBy(filter) + " LIMIT :size OFFSET :offset) pg\n"
+					+ " JOIN t_clinical_assessment_case c ON c.CaseID = pg.CaseID\n" + CARD_JOINS + orderBy(filter);
+		}
 		String sql = """
 				SELECT c.CaseID, c.Status, c.StatusBeforeReview, c.DateListed, c.ReReviewSince, c.NewEvidenceAt,
 				       c.VanID, v.VanName, c.ReasonAbnormalCxr, c.ReasonNoCxrHighRisk, c.ReasonChild,
@@ -176,11 +185,7 @@ public class CaseListRepo {
 				       c.BenRegID, COALESCE(c.BeneficiaryID, rm.BeneficiaryID) AS BeneficiaryID, d.nikshayId,
 				       d.FirstName, d.MiddleName, d.LastName, d.Gender, d.DOB, d.FatherName, d.SpouseName,
 				       ct.PreferredPhoneNum, ct.PhoneNum1, a.CurrVillage, a.PermVillage, d.residentialArea
-				  FROM (SELECT c.CaseID FROM t_clinical_assessment_case c
-				""" + filterJoins(filter, true) + where(filter, params) + orderBy(filter) + """
-				 LIMIT :size OFFSET :offset) pg
-				  JOIN t_clinical_assessment_case c ON c.CaseID = pg.CaseID
-				""" + CARD_JOINS + orderBy(filter);
+				""" + from;
 		params.addValue("size", filter.getSize());
 		params.addValue("offset", (long) filter.getPage() * filter.getSize());
 		return jdbc.query(sql, params, CaseListRepo::toRow);
