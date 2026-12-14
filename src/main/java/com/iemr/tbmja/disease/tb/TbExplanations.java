@@ -284,10 +284,12 @@ final class TbExplanations {
 
     /** GET /api/dashboard/followup: each list's count and ageing, and the district / team splits. */
     static Map<String, Object> followup() {
-        String records = "Unique people with a TB screening visit in the selected area and dates, each counted once; "
-                + "a step counts as done when any of the person's records shows it.";
-        String date = "People are picked by screening visit date inside the selected date range (by registration date "
-                + "with dateBasis=registration); their status is as of the last data refresh, whatever its date. "
+        String records = "Unique people in the selected area, each counted once: those with a TB screening visit in the "
+                + "selected dates, or with dateBasis=registration those registered in the selected dates who have a TB "
+                + "screening visit on any date; a step counts as done when any of the person's records shows it.";
+        String date = "People are picked by screening visit date inside the selected date range; with "
+                + "dateBasis=registration they are picked by registration date instead and their screening visits may be "
+                + "on any date. Their status is as of the last data refresh, whatever its date. "
                 + "Use dates=all for every open item of the campaign." + DATES_DEFAULT;
         List<Metric> m = new ArrayList<>();
         for (TbIndicatorService.Gap g : TbIndicatorService.GAPS) {
@@ -308,7 +310,7 @@ final class TbExplanations {
         }
         m.add(metric("lists.ageingFrom", "Waiting counted from")
                 .meaning("The date each list's waiting days are counted from: lastScreeningDate (the person's last TB "
-                        + "screening visit in the period), tbPositiveDate (first TB Positive result, for noTx) or "
+                        + "screening visit in the selected dates; on any date with dateBasis=registration), tbPositiveDate (first TB Positive result, for noTx) or "
                         + "drtbDiagnosedDate (first RR/MDR-TB diagnosis, for noDrtbTx). A diagnosis record with no date "
                         + "falls back to the last screening visit."));
         m.add(metric("lists.over14Days", "Waiting over 14 days").count()

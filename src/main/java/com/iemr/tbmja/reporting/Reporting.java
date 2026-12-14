@@ -205,12 +205,14 @@ public class Reporting {
 
     /**
      * The date condition of a query that filters on the registration date (mapping alias {@code m}): as before,
-     * or, when F is by screening date, "the person has a live TB screening row in the period".
+     * or, when F is by screening date, "the person has a live TB screening row in the period". tbmja_fact_tb_screen
+     * holds only live rows (the ETL keeps deleted = 0 or NULL), so no del0 check: del0 is 0 for deleted = NULL rows,
+     * which are live, and the grouped list path accepts them too.
      */
     public String regOrScreenDate(String m, Filters F) {
         if (!byScreening(F)) return GeoService.dateSql(m + ".created_date", F);
         return "AND EXISTS (SELECT 1 FROM " + table("tbmja_fact_tb_screen") + " ds WHERE ds.ben_reg_id = " + m
-                + ".ben_reg_id AND ds.del0 = 1 " + GeoService.dateSql("ds.visit_date", F) + ")";
+                + ".ben_reg_id " + GeoService.dateSql("ds.visit_date", F) + ")";
     }
 
     /**

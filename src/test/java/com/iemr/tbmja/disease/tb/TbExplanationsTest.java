@@ -98,6 +98,45 @@ class TbExplanationsTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void followUpTextExplainsBothDateModes() {
+        for (Map<String, Object> x : (List<Map<String, Object>>) TbExplanations.followup().get("metrics")) {
+            String id = String.valueOf(x.get("id"));
+            for (String k : List.of("recordsCounted", "dateRule")) {
+                Object v = x.get(k);
+                if (v == null) continue;
+                String s = String.valueOf(v);
+                if (!s.contains("screening visit")) continue;
+                // screening mode keeps the in-period screening rule, registration mode says any screening date
+                assertTrue(s.contains("selected dates") || s.contains("selected date range"), id + " " + k + ": " + s);
+                assertTrue(s.contains("dateBasis=registration") && s.contains("any date"), id + " " + k + ": " + s);
+            }
+            if (id.endsWith(".count")) {
+                assertTrue(String.valueOf(x.get("eligibility")).contains("on any date"), id);
+            }
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void staleTeamsIsDescribedByTheRecordedSyncTime() {
+        Map<String, Object> stale = null;
+        for (Map<String, Object> x : (List<Map<String, Object>>) GeoExplanations.camps().get("metrics")) {
+            if ("sync.staleTeams".equals(x.get("id"))) stale = x;
+        }
+        assertNotNull(stale);
+        String meaning = String.valueOf(stale.get("meaning"));
+        // CampService.syncInfo compares the team's last recorded sync time; it does not check the camp data itself
+        assertTrue(meaning.contains("last recorded sync"), meaning);
+        assertFalse(meaning.contains("data is not on the central server yet"), meaning);
+        // hoursSince cuts to whole hours and the check is hours > staleHours
+        assertTrue(meaning.contains("whole hours") && meaning.contains("24 hours 30 minutes ago is still OK"), meaning);
+        // the sync time is read from the nightly reporting copy (SyncService.lastSyncByVan), so it can lag
+        String date = String.valueOf(stale.get("dateRule"));
+        assertTrue(date.contains("nightly reporting copy") && date.contains("lag"), date);
+    }
+
+    @Test
     void indicatorIdsAreTheIndicatorCodes() {
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> metrics = (List<Map<String, Object>>) TbExplanations.indicators().get("metrics");

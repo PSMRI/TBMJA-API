@@ -25,7 +25,8 @@ import com.iemr.tbmja.web.PageSupport;
 class DateBasisQueriesTest {
 
     private static final String REG_DATE = "m.created_date >= :from";
-    private static final String SCREEN_EXISTS = "ds.del0 = 1 AND ds.visit_date >= :from";
+    // no del0 check: the fact table holds only live rows, and deleted = NULL rows (del0 = 0) are live
+    private static final String SCREEN_EXISTS = "ds.ben_reg_id = m.ben_reg_id AND ds.visit_date >= :from";
 
     private final FakeDb fake = new FakeDb();
 
@@ -144,6 +145,8 @@ class DateBasisQueriesTest {
             assertNotNull(e.getMessage());
         }
         assertTrue(fake.ran(SCREEN_EXISTS), fake.allSql());
+        // live screenings with deleted = NULL have del0 = 0: the screening-date check must not drop them
+        assertFalse(fake.allSql().contains("ds.del0"), fake.allSql());
     }
 
     @Test

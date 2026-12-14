@@ -621,7 +621,8 @@ public class TbIndicatorService {
     }
 
     private static final String SCREENED_IN_PERIOD = "Has a TB screening visit in the selected area and dates "
-            + "(use dates=all for the whole campaign).";
+            + "(use dates=all for the whole campaign); with dateBasis=registration, was registered in the selected "
+            + "dates instead and has a TB screening visit on any date.";
     private static final String PRESUMPTIVE = "Presumptive TB (1.2): reported TB symptoms in screening, or chest X-ray "
             + "result is TB Presumptive or Positive.";
     private static final String AGE_SCREEN = "Days since the person's last TB screening visit counted in the list "
