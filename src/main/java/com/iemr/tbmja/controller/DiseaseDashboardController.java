@@ -5,11 +5,15 @@ import com.iemr.tbmja.disease.DiseaseRegistry;
 import com.iemr.tbmja.web.Explanation;
 import com.iemr.tbmja.web.PageSupport;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -93,7 +97,34 @@ public class DiseaseDashboardController extends BaseApiController {
     /** Screening, coverage and TB yield per area one level below the selection; level= picks another level. */
     @GetMapping({"/api/dashboard/breakdown", "/api/{disease}/dashboard/breakdown"})
     public ResponseEntity<Object> breakdown(HttpServletRequest req, @PathVariable(required = false) String disease) {
-        return respond(req, () -> explained(disease, "breakdown", program(disease).breakdown(filters(req), param(req, "level"))));
+        return respond(req, () -> explained(disease, "breakdown",
+                withMopUp(program(disease).breakdown(filters(req), param(req, "level")), mopUpThreshold)));
+    }
+
+    /** Coverage % below which an area needs a mop-up camp (the same setting as the camps' mop-up count). */
+    @Value("${app.camps.mop-up-threshold:85}")
+    int mopUpThreshold = 85;
+
+    /**
+     * The breakdown with mopUpThreshold, and on each row mopUpRequired: true when its coverage is below the
+     * threshold, false at or above it, null when coverage is unknown (nobody enumerated). Nothing else changes.
+     */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> withMopUp(Map<String, Object> body, int threshold) {
+        if (body == null) return null;
+        Map<String, Object> out = new LinkedHashMap<>(body);
+        if (body.get("rows") instanceof List<?> rows) {
+            List<Map<String, Object>> marked = new ArrayList<>();
+            for (Object o : rows) {
+                Map<String, Object> r = new LinkedHashMap<>((Map<String, Object>) o);
+                Object cov = r.get("coverage");
+                r.put("mopUpRequired", cov instanceof Number n ? n.doubleValue() < threshold : null);
+                marked.add(r);
+            }
+            out.put("rows", marked);
+        }
+        out.put("mopUpThreshold", threshold);
+        return out;
     }
 
     /**

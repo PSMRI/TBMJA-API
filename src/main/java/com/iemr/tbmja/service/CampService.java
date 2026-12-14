@@ -445,6 +445,7 @@ public class CampService {
         String newest = null;
         String oldest = null;
         Set<Integer> never = new LinkedHashSet<>();
+        Set<Integer> staleVans = new LinkedHashSet<>();
         long stale = 0;
         Long pending = null;
         Long failed = null;
@@ -461,7 +462,10 @@ public class CampService {
             } else {
                 status = team.compareTo(c.getEndDate().toString()) < 0 ? "STALE" : "OK";
             }
-            if ("STALE".equals(status)) stale++;
+            if ("STALE".equals(status)) {
+                stale++;
+                staleVans.add(c.getVanId());
+            }
             if (team != null) {
                 if (newest == null || team.compareTo(newest) > 0) newest = team;
                 if (oldest == null || team.compareTo(oldest) < 0) oldest = team;
@@ -486,6 +490,8 @@ public class CampService {
         summary.put("oldestTeamSyncAt", iso(oldest));
         summary.put("teamsNeverSynced", never.size());
         summary.put("staleCamps", stale);
+        summary.put("staleTeams", staleVans.size());   // distinct camp teams (vans) with a STALE camp
+        summary.put("staleTeamIds", new ArrayList<>(staleVans));
         summary.put("staleHours", staleHours);
         summary.put("pendingRows", pending);
         summary.put("failedRows", failed);

@@ -196,7 +196,140 @@ public class TbIndicatorService {
         body.put("reportingAsOf", counts.get("reportingAsOf"));
         body.put("quarter", quarter(F, today.get()));
         body.put("indicators", out);
+        Map<String, Object> enumerated;
+        Map<String, Object> sputumMonthly;
+        try {
+            enumerated = enumerated(F, months);
+            sputumMonthly = sputumCollectedMonthly(F, months);
+        } catch (RuntimeException err) {
+            // the extra keys must not fail the indicators: they are null then
+            com.iemr.tbmja.support.Log.warn("tb.indicators.extra_failed", com.iemr.tbmja.support.Log.err(err));
+            enumerated = null;
+            sputumMonthly = null;
+        }
+        if (enumerated != null) addEnumeratedToRows(out, enumerated);
+        body.put("enumerated", enumerated);
+        body.put("sputumCollectedMonthly", sputumMonthly);
         return body;
+    }
+
+    /**
+     * 1.0's sex and age sub-rows get enumerated and coverage from the {@link #enumerated} group of the same key
+     * (Male = M, ≤15 years = Y ...). Nothing else on the indicators changes.
+     */
+    @SuppressWarnings("unchecked")
+    private static void addEnumeratedToRows(List<Map<String, Object>> indicators, Map<String, Object> enumerated) {
+        for (Map<String, Object> ind : indicators) {
+            if (!"1.0".equals(ind.get("code")) || !(ind.get("breakdown") instanceof List<?> rows)) continue;
+            for (Object o : rows) {
+                Map<String, Object> r = (Map<String, Object>) o;
+                String code = String.valueOf(r.get("code"));
+                Sub sub = null;
+                for (Sub x : SUBS) if (code.equals("1.0." + x.suffix())) sub = x;
+                if (sub == null || sub.col() == null) continue;
+                Object groups = enumerated.get(sub.col().equals("sex") ? "bySex" : "byAge");
+                Object g = groups instanceof Map<?, ?> gm ? gm.get(sub.val()) : null;
+                Map<String, Object> group = g instanceof Map<?, ?> ? (Map<String, Object>) g : null;
+                r.put("enumerated", group == null ? 0L : group.get("enumerated"));
+                r.put("coverage", group == null ? null : group.get("coverage"));
+            }
+        }
+    }
+
+    /**
+     * People registered (enumerated) in the area and team, registration date in the range, as /coverage counts
+     * them: total, by sex (M F T U), by age on the registration day (Y = 15 or less, O = over 15, U = no birth
+     * date) and per registration month; each with screened (reached for screening, any date) and coverage %.
+     * Null when db_reporting is not used (hand-built service).
+     */
+    Map<String, Object> enumerated(Filters F, List<String> months) {
+        Map<String, Object> got = cache.filterMap("tb:indicators:enumerated", F, () -> reporting.attempt("tb.enumerated", () -> {
+            Map<String, Object> params = new LinkedHashMap<>();
+            String g = "UPPER(IFNULL(m.gender, ''))";
+            String sql = "SELECT CASE WHEN " + g + " LIKE 'M%' THEN 'M' WHEN " + g + " LIKE 'F%' THEN 'F' WHEN " + g
+                    + " LIKE 'T%' THEN 'T' ELSE 'U' END sex,\n"
+                    + "       CASE WHEN m.dob IS NULL THEN 'U' WHEN TIMESTAMPDIFF(YEAR, m.dob, m.created_date) <= 15 THEN 'Y' ELSE 'O' END age,\n"
+                    + "       DATE_FORMAT(m.created_date, '%Y-%m') month,\n"
+                    + "       COUNT(*) enumerated,\n"
+                    + "       COALESCE(SUM(b.reached = 1), 0) screened\n"
+                    + "FROM " + reporting.table("tbmja_fact_ben_map") + " m\n"
+                    + "LEFT JOIN " + reporting.table("tbmja_fact_ben") + " b ON b.ben_reg_id = m.ben_reg_id\n"
+                    + "WHERE 1 = 1 " + reporting.mapWhere(F, "m", params) + " " + GeoService.dateSql("m.created_date", F) + "\n"
+                    + "GROUP BY 1, 2, 3";
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("rows", db.iemr(sql, params));
+            return m;
+        }));
+        if (got == null) return null;
+        List<Map<String, Object>> rows = got.get("rows") instanceof List<?> l ? castRows(l) : List.of();
+        long[] total = new long[2];
+        Map<String, long[]> bySex = new LinkedHashMap<>();
+        for (String k : List.of("M", "F", "T", "U")) bySex.put(k, new long[2]);
+        Map<String, long[]> byAge = new LinkedHashMap<>();
+        for (String k : List.of("Y", "O", "U")) byAge.put(k, new long[2]);
+        Map<String, long[]> byMonth = new LinkedHashMap<>();
+        for (String mo : months) if (!mo.equals(NO_MONTH)) byMonth.put(mo, new long[2]);
+        for (Map<String, Object> r : rows) {
+            long e = Num.l(r.get("enumerated"));
+            long sc = Num.l(r.get("screened"));
+            for (long[] acc : List.of(total,
+                    bySex.computeIfAbsent(String.valueOf(r.get("sex")), k -> new long[2]),
+                    byAge.computeIfAbsent(String.valueOf(r.get("age")), k -> new long[2]),
+                    byMonth.computeIfAbsent(r.get("month") == null ? NO_MONTH : String.valueOf(r.get("month")), k -> new long[2]))) {
+                acc[0] += e;
+                acc[1] += sc;
+            }
+        }
+        Map<String, Object> out = new LinkedHashMap<>(enumGroup(total));
+        out.put("bySex", enumGroups(bySex));
+        out.put("byAge", enumGroups(byAge));
+        Map<String, long[]> sortedMonths = new java.util.TreeMap<>(byMonth);
+        out.put("monthly", enumGroups(sortedMonths));
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> castRows(List<?> l) {
+        return (List<Map<String, Object>>) l;
+    }
+
+    private static Map<String, Object> enumGroup(long[] acc) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("enumerated", acc[0]);
+        m.put("screened", acc[1]);
+        m.put("coverage", acc[0] == 0 ? null : Math.round(acc[1] * 1000.0 / acc[0]) / 10.0);
+        return m;
+    }
+
+    private static Map<String, Object> enumGroups(Map<String, long[]> groups) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        groups.forEach((k, v) -> m.put(k, enumGroup(v)));
+        return m;
+    }
+
+    /**
+     * Sputum collected (the outcome tile's rule, {@link #sputumReportingSql}) per month of the person's first
+     * screening visit in the period, over the indicators' months (0 for a month with nobody). Null when
+     * db_reporting is not used.
+     */
+    Map<String, Object> sputumCollectedMonthly(Filters F, List<String> months) {
+        Map<String, Object> got = cache.filterMap("tb:sputumCollected:monthly", F, () -> reporting.attempt("tb.sputumCollected.monthly", () -> {
+            Map<String, Object> params = new LinkedHashMap<>();
+            String sql = sputumReportingSql(F, params)
+                    .replace("SELECT COUNT(*) n\n", "SELECT DATE_FORMAT(p.visit, '%Y-%m') month, COUNT(*) n\n")
+                    .replace("  SELECT sc.ben_reg_id ben\n", "  SELECT sc.ben_reg_id ben, MIN(sc.visit_date) visit\n")
+                    + "\nGROUP BY 1";
+            Map<String, Object> m = new LinkedHashMap<>();
+            for (Map<String, Object> r : db.iemr(sql, params)) {
+                m.put(r.get("month") == null ? NO_MONTH : String.valueOf(r.get("month")), Num.l(r.get("n")));
+            }
+            return m;
+        }));
+        if (got == null) return null;
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (String mo : months) out.put(mo, Num.l(got.get(mo)));
+        for (Map.Entry<String, Object> e : got.entrySet()) out.putIfAbsent(e.getKey(), e.getValue());
+        return out;
     }
 
     /**
@@ -298,7 +431,31 @@ public class TbIndicatorService {
         body.put("level", level.key());
         body.put("period", CampService.period(F));
         body.put("rows", wrapped == null ? List.of() : wrapped.get("rows"));
+        body.put("totals", areaTotals(wrapped == null ? null : wrapped.get("rows")));
         return body;
+    }
+
+    /**
+     * Sums of the rows (each person is in one area, so the rows add up): enumerated, screened, presumptive,
+     * detected, treated, cxrDone, abnormalCxr, sputum, naatTested, then coverage and yieldPerLakh worked out as on a row.
+     */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> areaTotals(Object rowsObj) {
+        List<Map<String, Object>> rows = rowsObj instanceof List<?> l ? (List<Map<String, Object>>) l : List.of();
+        Map<String, Object> t = new LinkedHashMap<>();
+        t.put("areas", rows.size());
+        for (String k : List.of("enumerated", "screened", "presumptive", "detected", "treated", "cxrDone", "abnormalCxr",
+                "sputum", "naatTested")) {
+            long sum = 0;
+            for (Map<String, Object> r : rows) sum += Num.l(r.get(k));
+            t.put(k, sum);
+        }
+        long enumerated = Num.l(t.get("enumerated"));
+        long screened = Num.l(t.get("screened"));
+        long detected = Num.l(t.get("detected"));
+        t.put("coverage", enumerated == 0 ? null : Math.round(screened * 1000.0 / enumerated) / 10.0);
+        t.put("yieldPerLakh", screened == 0 ? null : Math.round(detected * 1_000_000.0 / screened) / 10.0);
+        return t;
     }
 
     static Map<String, Object> areaRow(String id, String name, Map<String, Object> r) {
@@ -455,14 +612,65 @@ public class TbIndicatorService {
                     "a.kind = 0 AND a.sput = 1 AND a.naat = 0", "s.sput = 1 AND s.naat = 0"),
             new Gap("noDrtbTx", "RR/MDR-TB not started on DR-TB treatment",
                     "RR/MDR-TB diagnosed (4.1) with no treatment start date: 4.1 less 5.0.",
-                    "a.kind = 0 AND a.drtb = 1 AND a.tx = 0", "s.drtb = 1 AND s.tx = 0"));
+                    "a.kind = 0 AND a.drtb = 1 AND a.tx = 0", "s.drtb = 1 AND s.tx = 0"),
+            new Gap("noTx", "TB detected, treatment not started",
+                    "TB detected (2.0) with no treatment start date: 2.0 less 3.0.",
+                    "a.kind = 0 AND a.pos = 1 AND a.tx = 0", "s.pos = 1 AND s.tx = 0"));
 
     /**
      * GET /api/tb/dashboard/followup: each follow-up list with its count for the scope, area and dates (people
      * screened in the period, as the indicators). Read from db_reporting only.
      */
     public Map<String, Object> gapCounts(Filters F) {
-        Map<String, Object> counts = cache.filterMap("tb:gaps", F, () -> {
+        Map<String, Object> counts = gapCountRow(F);
+        Map<String, Object> extra;
+        try {
+            extra = gapExtras(F);
+        } catch (RuntimeException err) {
+            // the extra keys must not fail the list counts: they are null then
+            com.iemr.tbmja.support.Log.warn("tb.gaps.extra_failed", com.iemr.tbmja.support.Log.err(err));
+            extra = null;
+        }
+        // counts and extras must come from the same db_reporting run: a nightly run published between the two
+        // reads (it evicts the cache) gives extras of the new run. Read the counts again, once; still apart: no extras.
+        if (extra != null && !java.util.Objects.equals(extra.get("reportingAsOf"), counts.get("reportingAsOf"))) {
+            counts = gapCountRow(F);
+            if (!java.util.Objects.equals(extra.get("reportingAsOf"), counts.get("reportingAsOf"))) {
+                Map<String, Object> f = new LinkedHashMap<>();
+                f.put("countsAsOf", counts.get("reportingAsOf"));
+                f.put("extrasAsOf", extra.get("reportingAsOf"));
+                com.iemr.tbmja.support.Log.warn("tb.gaps.snapshot_changed", f);
+                extra = null;
+            }
+        }
+        List<Map<String, Object>> lists = new ArrayList<>();
+        for (Gap g : GAPS) {
+            Map<String, Object> one = new LinkedHashMap<>();
+            one.put("key", g.key());
+            one.put("label", g.label());
+            one.put("count", Num.l(counts.get(g.key())));
+            one.put("rule", g.rule());
+            one.put("listOutcome", g.key());
+            lists.add(one);
+        }
+        for (Map<String, Object> one : lists) {
+            String k = String.valueOf(one.get("key"));
+            Map<String, Object> ageing = extra == null ? null : asMap(asMap(extra.get("ageing")).get(k));
+            one.put("over14Days", ageing == null ? null : Num.l(ageing.get("15-30")) + Num.l(ageing.get("31+")));
+            one.put("ageing", ageing);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("lists", lists);
+        out.put("ageingBuckets", AGEING_BUCKETS);
+        out.put("byDistrict", extra == null ? null : extra.get("byDistrict"));
+        out.put("teamBacklog", extra == null ? null : extra.get("teamBacklog"));
+        out.put("reportingAsOf", counts.get("reportingAsOf"));
+        return out;
+    }
+
+    /** The follow-up list counts (one key per list) and the db_reporting run they were read from (reportingAsOf). */
+    private Map<String, Object> gapCountRow(Filters F) {
+        return cache.filterMap("tb:gaps", F, () -> {
             Map<String, Object> fast = reporting.attempt("tb.gaps", () -> {
                 Map<String, Object> params = new LinkedHashMap<>();
                 String sql = gapAggSql(F, params);
@@ -478,20 +686,96 @@ public class TbIndicatorService {
             if (fast == null) throw new com.iemr.tbmja.web.PageSupport.ApiError(503, "reporting-not-ready");
             return fast;
         });
-        List<Map<String, Object>> lists = new ArrayList<>();
+    }
+
+    /** Days since the person's last screening visit in the period, as the ageing buckets of each follow-up list. */
+    static final List<String> AGEING_BUCKETS = List.of("0-7", "8-14", "15-30", "31+");
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asMap(Object o) {
+        return o instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+    }
+
+    /**
+     * The extra follow-up keys, from db_reporting (null when it is not ready): ageing per list (how many days ago
+     * the person's last screening visit in the period was), and the list counts per district (byDistrict) and per
+     * camp team (teamBacklog). byDistrict and teamBacklog are null with a camp-status limit (not pre-computed).
+     */
+    private Map<String, Object> gapExtras(Filters F) {
+        return cache.filterMap("tb:gaps:extra:v2", F, () -> reporting.attempt("tb.gaps.extra", () -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("reportingAsOf", reporting.asOf());
+            Map<String, Object> params = new LinkedHashMap<>();
+            Map<String, Object> row = db.iemr(gapAgeingSql(F, params), params).stream().findFirst().orElse(Map.of());
+            Map<String, Object> ageing = new LinkedHashMap<>();
+            for (Gap g : GAPS) {
+                Map<String, Object> b = new LinkedHashMap<>();
+                for (int i = 0; i < AGEING_BUCKETS.size(); i++) b.put(AGEING_BUCKETS.get(i), Num.l(row.get(g.key() + "_" + i)));
+                ageing.put(g.key(), b);
+            }
+            m.put("ageing", ageing);
+            m.put("byDistrict", gapGroups(F, "a.district_id", null, "", "districtId", "districtName"));
+            // a vanset can hold several teams: keep only the joined member(s) the team filter allows
+            m.put("teamBacklog", gapGroups(F, "vs.van_id", "JOIN " + reporting.table("tbmja_dim_vanset")
+                    + " vs ON vs.vanset_id = a.vanset_id", GeoService.teamSql("vs.van_id", F), "teamId", "teamName"));
+            return m;
+        }));
+    }
+
+    /** One SUM per follow-up list and ageing bucket over the per-person rows of {@link #reportingSql}. */
+    String gapAgeingSql(Filters F, Map<String, Object> params) {
+        String base = reportingSql(F, params);
+        String from = base.substring(sumsSql().length())
+                .replace("MAX(sc.hist) hist\n", "MAX(sc.hist) hist, MAX(DATE(sc.visit_date)) last\n");
+        String days = "DATEDIFF(CURDATE(), p.last)";
+        String[] bucket = {days + " <= 7", days + " BETWEEN 8 AND 14", days + " BETWEEN 15 AND 30", days + " > 30"};
+        List<String> sums = new ArrayList<>();
         for (Gap g : GAPS) {
-            Map<String, Object> one = new LinkedHashMap<>();
-            one.put("key", g.key());
-            one.put("label", g.label());
-            one.put("count", Num.l(counts.get(g.key())));
-            one.put("rule", g.rule());
-            one.put("listOutcome", g.key());
-            lists.add(one);
+            for (int i = 0; i < bucket.length; i++) {
+                sums.add("COALESCE(SUM((" + g.person() + ") AND " + bucket[i] + "), 0) " + g.key() + "_" + i);
+            }
         }
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("lists", lists);
-        out.put("reportingAsOf", counts.get("reportingAsOf"));
-        return out;
+        return "SELECT " + String.join(",\n       ", sums) + "\n" + from;
+    }
+
+    /**
+     * The follow-up list counts per {@code groupCol} over tbmja_agg_screen_day (with {@code join}), named from the
+     * Nikshay district / van masters; rows with no list count are left out, the biggest total first. Null with a
+     * camp-status limit. {@code groupCond} is an extra condition on the group column ("" for none).
+     */
+    private List<Map<String, Object>> gapGroups(Filters F, String groupCol, String join, String groupCond,
+                                                String idKey, String nameKey) {
+        Map<String, Object> params = new LinkedHashMap<>();
+        String where = reporting.aggWhere(F, "a", params);
+        if (where == null) return null;
+        List<String> sums = new ArrayList<>();
+        for (Gap g : GAPS) sums.add("COALESCE(SUM(CASE WHEN " + g.agg() + " THEN a.people END), 0) " + g.key());
+        String sql = "SELECT " + groupCol + " id,\n       " + String.join(",\n       ", sums) + "\n"
+                + "FROM " + reporting.table("tbmja_agg_screen_day") + " a\n"
+                + (join == null ? "" : join + "\n")
+                + "WHERE " + groupCol + " IS NOT NULL AND " + firstInRange("a", F) + " " + where
+                + (groupCond.isEmpty() ? "" : " " + groupCond) + "\n"
+                + "GROUP BY " + groupCol;
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map<String, Object> r : db.iemr(sql, params)) {
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put(idKey, Num.l(r.get("id")));
+            long total = 0;
+            for (Gap g : GAPS) {
+                long n = Num.l(r.get(g.key()));
+                o.put(g.key(), n);
+                total += n;
+            }
+            o.put("total", total);
+            if (total > 0) rows.add(o);
+        }
+        rows.sort((x, y) -> Long.compare(Num.l(y.get("total")), Num.l(x.get("total"))));
+        List<Map<String, Object>> named = new ArrayList<>();
+        for (Map<String, Object> r : geo.lookupGeoNames(rows)) {
+            r.remove("label");
+            named.add(r);
+        }
+        return named;
     }
 
     /** {@link #gapCounts} as sums over tbmja_agg_screen_day; null when F needs the per-person tables. */

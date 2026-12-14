@@ -390,6 +390,8 @@ public class TbScreeningService {
         out.put("tbFound", params(
                 "bacteriologicallyConfirmed", current.get("conf"),   // 2.2
                 "rifampicinResistant", current.get("drtb"),          // 4.1 RR/MDR-TB diagnosed
+                // drug-sensitive: bacteriologically confirmed less RR/MDR-TB (never below 0)
+                "drugSensitive", Math.max(0L, Num.l(current.get("conf")) - Num.l(current.get("drtb"))),
                 "clinicallyDiagnosed", null));                       // 3.1: no rule in the sheet yet
         return out;
     }
@@ -1014,7 +1016,9 @@ public class TbScreeningService {
         String when = "COALESCE(s.visit_date, m.created_date)";
         String sql = "SELECT YEARWEEK(" + when + ", 1) yw, MIN(DATE(" + when + ")) weekStart, COUNT(DISTINCT m.ben_reg_id) n,\n"
                 + "       COUNT(DISTINCT CASE WHEN b.cxr = 1 THEN m.ben_reg_id END) cxr,\n"
-                + "       COUNT(DISTINCT CASE WHEN s.sym_yes = 1 OR b.xpres = 1 THEN m.ben_reg_id END) presumptive\n"
+                + "       COUNT(DISTINCT CASE WHEN s.sym_yes = 1 OR b.xpres = 1 THEN m.ben_reg_id END) presumptive,\n"
+                + "       COUNT(DISTINCT CASE WHEN b.pos = 1 THEN m.ben_reg_id END) tbDetected,\n"
+                + "       COUNT(DISTINCT CASE WHEN b.pos = 1 AND b.tx = 1 THEN m.ben_reg_id END) treated\n"
                 + "FROM " + reporting.table("tbmja_fact_tb_screen") + " s\n"
                 + "JOIN " + reporting.table("tbmja_fact_ben_map") + " m ON m.ben_reg_id = s.ben_reg_id\n"
                 + "LEFT JOIN " + reporting.table("tbmja_fact_ben") + " b ON b.ben_reg_id = s.ben_reg_id\n"
@@ -1041,7 +1045,9 @@ public class TbScreeningService {
         }
         return params("d", d, "main", numOut(toNumU(r.get("n"))),
                 "date", monday, "screened", Num.l(r.get("n")), "cxr", Num.l(r.get("cxr")),
-                "presumptive", Num.l(r.get("presumptive")));
+                "presumptive", Num.l(r.get("presumptive")),
+                // of the people screened that week: TB detected (2.0 rule) and of them put on treatment (3.0 rule)
+                "tbDetected", Num.l(r.get("tbDetected")), "treated", Num.l(r.get("treated")));
     }
 
     /** The weeks with partial = true for the one holding today (still in progress). */
@@ -1140,18 +1146,27 @@ public class TbScreeningService {
                                   MIN(DATE(COALESCE(s.visit_date, mp.CreatedDate))) weekStart,
                                   COUNT(DISTINCT mp.BenRegId) n,
                                   COUNT(DISTINCT CASE WHEN b.cxr = 1 THEN mp.BenRegId END) cxr,
-                                  COUNT(DISTINCT CASE WHEN s.sympotomatic = 'Yes' OR b.xpres = 1 THEN mp.BenRegId END) presumptive
+                                  COUNT(DISTINCT CASE WHEN s.sympotomatic = 'Yes' OR b.xpres = 1 THEN mp.BenRegId END) presumptive,
+                                  COUNT(DISTINCT CASE WHEN b.pos = 1 THEN mp.BenRegId END) tbDetected,
+                                  COUNT(DISTINCT CASE WHEN b.pos = 1 AND c.tx = 1 THEN mp.BenRegId END) treated
                            FROM ${I}.tb_screening s
                            ${permJoin}
                            ${geoJoin}
                            LEFT JOIN (
                              SELECT sp.benRegID ben,
                                     MAX(sp.chest_xray_result IS NOT NULL) cxr,
-                                    MAX(sp.chest_xray_result IN ('TB Presumptive', 'Positive')) xpres
+                                    MAX(sp.chest_xray_result IN ('TB Presumptive', 'Positive')) xpres,
+                                    MAX(sp.sputum_test_result = 'TB Positive') pos
                              FROM ${I}.tb_suspected sp
                              WHERE sp.benRegID IS NOT NULL
                              GROUP BY sp.benRegID
                            ) b ON b.ben = s.ben_reg_id
+                           LEFT JOIN (
+                             SELECT cs.benRegID ben, MAX(cs.treatment_start_date IS NOT NULL) tx
+                             FROM ${I}.tb_confirmed_cases cs
+                             WHERE cs.benRegID IS NOT NULL
+                             GROUP BY cs.benRegID
+                           ) c ON c.ben = s.ben_reg_id
                            WHERE s.deleted = 0
                              AND s.ben_reg_id IS NOT NULL
                              AND COALESCE(s.visit_date, mp.CreatedDate) >= DATE_SUB(CURDATE(), INTERVAL ${weeks} WEEK)
@@ -1485,7 +1500,7 @@ public class TbScreeningService {
                      AND EXISTS (SELECT 1 FROM ${I}.tb_suspected sp WHERE sp.benRegID = m.BenRegId AND sp.sputum_test_result IS NOT NULL)"""));
             case "unscreened" -> parts.add("AND NOT " + screenedIn.replace("${extra}", symExtra));
             // follow-up lists are built on db_reporting's follow-up flags only
-            case "noSputum", "noCxr", "noNaat", "noDrtbTx" -> throw new com.iemr.tbmja.web.PageSupport.ApiError(503, "reporting-not-ready");
+            case "noSputum", "noCxr", "noNaat", "noDrtbTx", "noTx" -> throw new com.iemr.tbmja.web.PageSupport.ApiError(503, "reporting-not-ready");
             default -> throw new com.iemr.tbmja.web.PageSupport.ApiError(400, "bad-outcome");
         }
         return String.join(" ", parts);
@@ -1592,13 +1607,14 @@ public class TbScreeningService {
                 : registeredCountReporting(scopeF);
         Map<String, Object> meta = Limits.pageMeta(win.page(), win.size(), get(countRow, "total"));
         List<Map<String, Object>> keys = db.iemr("SELECT m.ben_reg_id, m.details_id, m.gender, m.dob, m.perm_village,\n"
-                + "       m.village_id, m.perm_district, m.sort_date, m.first_name, m.middle_name, m.last_name\n" + fromWhere
+                + "       m.village_id, m.perm_district, m.sort_date, m.first_name, m.middle_name, m.last_name,\n"
+                + "       m.tu_id, m.team_van_id, m.team_name\n" + fromWhere
                 + "\nORDER BY m.sort_date DESC, m.ben_reg_id DESC, m.id DESC\nLIMIT " + meta.get("size") + " OFFSET " + meta.get("offset"), p);
 
         Set<Object> benIds = new LinkedHashSet<>();
         for (Map<String, Object> k : keys) benIds.add(Num.l(k.get("ben_reg_id")));
         Map<Long, Object> screened = lastScreening(benIds);
-        return listPage(listRows(keys, screened), meta, true);
+        return listPage(addTbUnitNames(listRows(keys, screened)), meta, true);
     }
 
     /** List rows (the live query's columns) from tbmja_fact_ben_map rows and their last screening dates. */
@@ -1619,7 +1635,34 @@ public class TbScreeningService {
             r.put("district", k.get("perm_district"));
             r.put("CreatedDate", k.get("sort_date"));
             r.put("screeningDate", screened.get(Num.l(k.get("ben_reg_id"))));
+            // TB unit of the address village, and the camp team (van) that registered the person
+            r.put("tuId", k.get("tu_id"));
+            r.put("blockTeamId", k.get("team_van_id"));
+            r.put("blockTeam", k.get("team_name"));
             raw.add(r);
+        }
+        return raw;
+    }
+
+    /** tbUnit: the Nikshay TB unit name of each row's tuId (null with no tuId). */
+    private List<Map<String, Object>> addTbUnitNames(List<Map<String, Object>> raw) {
+        Set<Object> tus = new LinkedHashSet<>();
+        for (Map<String, Object> r : raw) if (r.get("tuId") != null) tus.add(Num.l(r.get("tuId")));
+        Map<Long, Object> names = new HashMap<>();
+        for (List<Object> part : chunks(new ArrayList<>(tus))) {
+            Map<String, Object> q = new LinkedHashMap<>();
+            for (Map<String, Object> t : db.iemr("SELECT NikshayTUID id, MAX(TUName) name FROM " + db.iemrDb()
+                    + ".m_nikshay_tu WHERE " + idIn(part, "NikshayTUID", q, "u") + " GROUP BY NikshayTUID", q)) {
+                names.put(Num.l(t.get("id")), t.get("name"));
+            }
+        }
+        for (Map<String, Object> r : raw) {
+            Object tu = r.get("tuId");
+            r.put("tbUnit", tu == null ? null : names.get(Num.l(tu)));
+            // always sent: "Not available" when there is no value
+            for (String k : List.of("tuId", "tbUnit", "blockTeam", "blockTeamId")) {
+                if (r.get(k) == null) r.put(k, NA);
+            }
         }
         return raw;
     }
@@ -1653,11 +1696,12 @@ public class TbScreeningService {
         Map<String, Object> countRow = first(db.iemr("SELECT COUNT(DISTINCT m.ben_reg_id) AS total\n" + fromWhere, p));
         Map<String, Object> meta = Limits.pageMeta(win.page(), win.size(), get(countRow, "total"));
         List<Map<String, Object>> keys = db.iemr("SELECT m.ben_reg_id, m.details_id, m.gender, m.dob, m.perm_village,\n"
-                + "       m.village_id, m.perm_district, m.sort_date, m.first_name, m.middle_name, m.last_name\n" + fromWhere
+                + "       m.village_id, m.perm_district, m.sort_date, m.first_name, m.middle_name, m.last_name,\n"
+                + "       m.tu_id, m.team_van_id, m.team_name\n" + fromWhere
                 + "\nORDER BY m.sort_date DESC, m.ben_reg_id DESC, m.id DESC\nLIMIT " + meta.get("size") + " OFFSET " + meta.get("offset"), p);
         Set<Object> benIds = new LinkedHashSet<>();
         for (Map<String, Object> k : keys) benIds.add(Num.l(k.get("ben_reg_id")));
-        return listPage(listRows(keys, lastScreening(benIds)), meta, true);
+        return listPage(addTbUnitNames(listRows(keys, lastScreening(benIds))), meta, true);
     }
 
     private static List<List<Object>> chunks(List<Object> ids) {
@@ -1697,7 +1741,7 @@ public class TbScreeningService {
             case "cxr" -> parts.add("AND " + screened.formatted("") + flag.formatted("cxr"));
             case "tn" -> parts.add("AND " + screened.formatted("") + flag.formatted("tested"));
             case "unscreened" -> parts.add("AND NOT " + screened.formatted(sym));
-            case "noSputum", "noCxr", "noNaat", "noDrtbTx" -> {
+            case "noSputum", "noCxr", "noNaat", "noDrtbTx", "noTx" -> {
                 // follow-up lists (TbIndicatorService.GAPS): screened in the period and stuck at the step
                 String fb = "EXISTS (SELECT 1 FROM " + ben + " fb WHERE fb.ben_reg_id = m.ben_reg_id AND %s)";
                 String presumptive = "(" + screened.formatted(" AND sr.sym_yes = 1") + " OR " + fb.formatted("fb.xpres = 1") + ")";
@@ -1705,6 +1749,7 @@ public class TbScreeningService {
                     case "noSputum" -> " AND " + presumptive + " AND " + fb.formatted("fb.sput = 0");
                     case "noCxr" -> " AND " + presumptive + " AND " + fb.formatted("fb.cxrd = 0");
                     case "noNaat" -> " AND " + fb.formatted("fb.sput = 1 AND fb.naat = 0");
+                    case "noTx" -> " AND " + fb.formatted("fb.pos = 1 AND fb.tx = 0");
                     default -> " AND " + fb.formatted("fb.drtb = 1 AND fb.tx = 0");
                 });
             }
@@ -3371,8 +3416,10 @@ public class TbScreeningService {
                 pair("Status", "Alive"),
                 pair("Last contact", lastContact)));
         Object van = or(pick(p.visit(), "VanID"), pick(p.screening(), "vanID"));
+        Object capturedBy = or(pick(p.visit(), "CreatedBy"), pick(p.screening(), "created_by"));
         out.put("audit", pairs(
-                pair("Captured by", recorded(or(pick(p.visit(), "CreatedBy"), pick(p.screening(), "created_by")))),
+                pair("Captured by", recorded(capturedBy)),
+                pair("Captured by role", recorded(userRoles(capturedBy))),
                 pair("Captured at", lastContact),
                 pair("Synced to central", truthy(pick(p.screening(), "SyncedDate")) ? Fmt.fd(get(p.screening(), "SyncedDate")) : NA),
                 pair("Device (van laptop serial)", recorded(or(pick(p.screening(), "vanSerialNo"), pick(p.visit(), "VanSerialNo"),
@@ -3381,6 +3428,26 @@ public class TbScreeningService {
                 pair("Truenat device(s) for village", recorded(deviceNames(p.truenatDevices()))),
                 pair("Camp", or(village, truthy(van) ? "Van " + jsStr(van) : NA))));
         return asMap(sanitizeBits(out));
+    }
+
+    /**
+     * The role names (m_role, through m_userservicerolemapping) of the user whose UserName is {@code userName},
+     * comma separated; null when there is no such user or role, or the lookup fails (the profile must not fail).
+     */
+    private Object userRoles(Object userName) {
+        if (!truthy(userName)) return null;
+        try {
+            String I = db.iemrDb();
+            Map<String, Object> row = first(db.iemr("SELECT GROUP_CONCAT(DISTINCT r.RoleName ORDER BY r.RoleName SEPARATOR ', ') roles\n"
+                    + "FROM " + I + ".m_user u\n"
+                    + "JOIN " + I + ".m_userservicerolemapping urm ON urm.UserID = u.UserID AND (urm.Deleted = 0 OR urm.Deleted IS NULL)\n"
+                    + "JOIN " + I + ".m_role r ON r.RoleID = urm.RoleID AND (r.Deleted = 0 OR r.Deleted IS NULL)\n"
+                    + "WHERE u.UserName = :u AND (u.Deleted = 0 OR u.Deleted IS NULL)", params("u", jsStr(userName))));
+            return get(row, "roles");
+        } catch (RuntimeException err) {
+            com.iemr.tbmja.support.Log.warn("profile.role_failed", com.iemr.tbmja.support.Log.err(err));
+            return null;
+        }
     }
 
     private static String sym(boolean hasScreen, Map<String, Object> s, String col) {
