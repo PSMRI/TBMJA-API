@@ -21,6 +21,7 @@
  */
 package com.iemr.tbmja.repo.iemr;
 
+import java.util.Collection;
 import java.util.List;
 
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -37,6 +38,10 @@ public interface AnnotationRepo extends JpaRepository<Annotation, Long> {
 
 	/** The markings of one set, in the order the viewer sent them. */
 	List<Annotation> findByAnnotationVersionIDOrderBySortOrderAsc(Long annotationVersionID);
+
+	/** The markings of several sets in one query, each set's in the order they were sent. */
+	List<Annotation> findByAnnotationVersionIDInOrderByAnnotationVersionIDAscSortOrderAsc(
+			Collection<Long> annotationVersionIDs);
 
 	/** Removes the markings of a draft set before its new markings are saved. */
 	@Modifying
