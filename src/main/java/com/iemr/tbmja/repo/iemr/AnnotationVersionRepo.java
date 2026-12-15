@@ -21,6 +21,7 @@
  */
 package com.iemr.tbmja.repo.iemr;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -40,6 +41,10 @@ public interface AnnotationVersionRepo extends JpaRepository<AnnotationVersion, 
 
 	/** The markings sets of an assessment, one per X-ray image, in image order. */
 	List<AnnotationVersion> findByAssessmentIDAndDeletedFalseOrderByDocumentIDAsc(Long assessmentID);
+
+	/** The sets of several assessments in one query, each assessment's sets by image. */
+	List<AnnotationVersion> findByAssessmentIDInAndDeletedFalseOrderByAssessmentIDAscDocumentIDAsc(
+			Collection<Long> assessmentIDs);
 
 	/** The markings set of one X-ray image of an assessment, if it has one. */
 	Optional<AnnotationVersion> findByAssessmentIDAndDocumentIDAndDeletedFalse(Long assessmentID, Long documentID);

@@ -35,7 +35,9 @@ import static org.mockito.Mockito.when;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -388,6 +390,28 @@ class CxrAnnotationServiceTest {
 	}
 
 	@Test
+	void severalAssessmentsReadTheirMarkingsInTwoQueries() throws Exception {
+		assertTrue(service.ofAssessments(CASE, List.of()).isEmpty());
+
+		AnnotationVersion submitted = savedSet(2, arrow());
+		Annotation marking = annotationRepo.findByAnnotationVersionIDOrderBySortOrderAsc(800L).get(0);
+		marking.setAnnotationVersionID(800L);
+		when(versionRepo.findByAssessmentIDInAndDeletedFalseOrderByAssessmentIDAscDocumentIDAsc(List.of(ASSESSMENT, 56L)))
+				.thenReturn(List.of(submitted));
+		when(annotationRepo.findByAnnotationVersionIDInOrderByAnnotationVersionIDAscSortOrderAsc(List.of(800L)))
+				.thenReturn(List.of(marking));
+
+		Map<Long, List<AnnotationVersionResponse>> byAssessment = service.ofAssessments(CASE, List.of(ASSESSMENT, 56L));
+		assertEquals(1, byAssessment.size(), "an assessment without markings is left out");
+		AnnotationVersionResponse r = byAssessment.get(ASSESSMENT).get(0);
+		assertEquals(2, r.getVersionNo());
+		assertEquals(IMAGE, r.getImageID());
+		assertEquals("Ravi Verma", r.getAnnotations().get(0).getAuthor());
+		// Once by this test to get the marking above; never by the batch read.
+		verify(annotationRepo, times(1)).findByAnnotationVersionIDOrderBySortOrderAsc(800L);
+	}
+
+	@Test
 	void assessmentViewShowsItsMarkingsPerImage() throws Exception {
 		assertTrue(service.ofAssessment(CASE, ASSESSMENT).isEmpty());
 
@@ -409,8 +433,9 @@ class CxrAnnotationServiceTest {
 
 		AnnotationVersion v = savedSet(2, arrow());
 		ClinicalAssessment visit = new ClinicalAssessment();
+		visit.setAssessmentID(ASSESSMENT);
 		visit.setVisitNo(1);
-		when(assessmentRepo.findById(ASSESSMENT)).thenReturn(Optional.of(visit));
+		when(assessmentRepo.findAllById(Set.of(ASSESSMENT))).thenReturn(List.of(visit));
 		when(versionRepo.findByDocumentIDAndVersionNoIsNotNullAndDeletedFalseOrderByVersionNoDesc(IMAGE))
 				.thenReturn(List.of(v));
 		when(versionRepo.findByDocumentIDAndVersionNoAndDeletedFalse(IMAGE, 2)).thenReturn(Optional.of(v));

@@ -26,6 +26,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
@@ -43,6 +44,7 @@ import com.iemr.tbmja.data.enums.RetestTestType;
 import com.iemr.tbmja.data.iemr.ClinicalAssessment;
 import com.iemr.tbmja.data.iemr.RetestRequest;
 import com.iemr.tbmja.dto.clinicalassessment.AssessmentView;
+import com.iemr.tbmja.dto.clinicalassessment.annotation.AnnotationVersionResponse;
 import com.iemr.tbmja.dto.clinicalassessment.CaseCard;
 import com.iemr.tbmja.dto.clinicalassessment.CaseDetailsResponse;
 import com.iemr.tbmja.dto.clinicalassessment.InReviewInfo;
@@ -124,21 +126,32 @@ public class CaseReviewService {
      */
     public List<AssessmentView> previousAssessments(Integer userID, Long caseID, Long visitCode) {
         caseAccessService.visibleCase(userID, caseID);
-        List<AssessmentView> result = new ArrayList<>();
+        List<ClinicalAssessment> shown = new ArrayList<>();
 
         // 1. The draft, if the doctor has saved one.
         Optional<ClinicalAssessment> draft =
                 assessmentRepo.findFirstByCaseIDAndIsDraftTrueAndDeletedFalseOrderByAssessmentIDDesc(caseID);
         if (draft.isPresent() && isOfVisit(draft.get(), visitCode)) {
-            result.add(toView(draft.get()));
+            shown.add(draft.get());
         }
 
         // 2. The submitted assessments, newest visit first.
         for (ClinicalAssessment submitted :
                 assessmentRepo.findByCaseIDAndIsDraftFalseAndDeletedFalseOrderByVisitNoDesc(caseID)) {
             if (isOfVisit(submitted, visitCode)) {
-                result.add(toView(submitted));
+                shown.add(submitted);
             }
+        }
+
+        // 3. The X-ray markings of all of them at once.
+        List<Long> assessmentIDs = new ArrayList<>();
+        for (ClinicalAssessment a : shown) {
+            assessmentIDs.add(a.getAssessmentID());
+        }
+        Map<Long, List<AnnotationVersionResponse>> annotations = annotationService.ofAssessments(caseID, assessmentIDs);
+        List<AssessmentView> result = new ArrayList<>();
+        for (ClinicalAssessment a : shown) {
+            result.add(toView(a, annotations.getOrDefault(a.getAssessmentID(), List.of())));
         }
         return result;
     }
@@ -189,6 +202,10 @@ public class CaseReviewService {
 
     /** The assessment as shown, with the markings on the X-ray saved with it. */
     AssessmentView toView(ClinicalAssessment a) {
+        return toView(a, annotationService.ofAssessment(a.getCaseID(), a.getAssessmentID()));
+    }
+
+    private AssessmentView toView(ClinicalAssessment a, List<AnnotationVersionResponse> annotations) {
         boolean draft = Boolean.TRUE.equals(a.getIsDraft());
         return new AssessmentView(a.getAssessmentID(), draft ? null : a.getVisitNo(), a.getVisitCode(), draft,
                 a.getAssessmentDate(),
@@ -199,7 +216,7 @@ public class CaseReviewService {
                 Boolean.TRUE.equals(a.getAdviceOtherInvestigations()),
                 a.getOtherInvestigationDetails(), a.getRemarks(), a.getResultingStatus(), a.getSubmittedAt(),
                 a.getLastModDate() != null ? a.getLastModDate() : a.getCreatedDate(),
-                annotationService.ofAssessment(a.getCaseID(), a.getAssessmentID()),
+                annotations,
                 draft ? null : Boolean.TRUE.equals(a.getIsPregnant()), draft ? null : listingReasons(a));
     }
 

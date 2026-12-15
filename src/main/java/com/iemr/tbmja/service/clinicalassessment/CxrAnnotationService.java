@@ -23,6 +23,7 @@ package com.iemr.tbmja.service.clinicalassessment;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -142,6 +143,35 @@ public class CxrAnnotationService {
 	}
 
 	/** The markings saved with an assessment, one item per image, for the assessment views; empty when none. */
+	/**
+	 * The sets of several assessments of the case, by assessment ID, read with two queries in all (the sets, then
+	 * their markings) instead of one per assessment and one per set. An assessment without sets is left out.
+	 */
+	public Map<Long, List<AnnotationVersionResponse>> ofAssessments(Long caseID, Collection<Long> assessmentIDs) {
+		Map<Long, List<AnnotationVersionResponse>> result = new HashMap<>();
+		if (assessmentIDs.isEmpty()) {
+			return result;
+		}
+		List<AnnotationVersion> sets =
+				versionRepo.findByAssessmentIDInAndDeletedFalseOrderByAssessmentIDAscDocumentIDAsc(assessmentIDs);
+		if (sets.isEmpty()) {
+			return result;
+		}
+		List<Long> setIDs = new ArrayList<>();
+		for (AnnotationVersion set : sets) {
+			setIDs.add(set.getAnnotationVersionID());
+		}
+		Map<Long, List<Annotation>> markingsBySet = new HashMap<>();
+		for (Annotation a : annotationRepo.findByAnnotationVersionIDInOrderByAnnotationVersionIDAscSortOrderAsc(setIDs)) {
+			markingsBySet.computeIfAbsent(a.getAnnotationVersionID(), k -> new ArrayList<>()).add(a);
+		}
+		for (AnnotationVersion set : sets) {
+			result.computeIfAbsent(set.getAssessmentID(), k -> new ArrayList<>()).add(
+					toResponse(caseID, set, markingsBySet.getOrDefault(set.getAnnotationVersionID(), List.of())));
+		}
+		return result;
+	}
+
 	public List<AnnotationVersionResponse> ofAssessment(Long caseID, Long assessmentID) {
 		List<AnnotationVersionResponse> result = new ArrayList<>();
 		for (AnnotationVersion set : versionRepo.findByAssessmentIDAndDeletedFalseOrderByDocumentIDAsc(assessmentID)) {
@@ -168,11 +198,22 @@ public class CxrAnnotationService {
 	public List<AnnotationVersionSummary> versions(Integer userID, Long caseID, Long imageID) {
 		ClinicalAssessmentCase c = caseAccessService.visibleCase(userID, caseID);
 		xrayImage(c, imageID);
+		List<AnnotationVersion> versions =
+				versionRepo.findByDocumentIDAndVersionNoIsNotNullAndDeletedFalseOrderByVersionNoDesc(imageID);
+		// The visit numbers of all the versions' assessments in one query.
+		Set<Long> assessmentIDs = new HashSet<>();
+		for (AnnotationVersion v : versions) {
+			assessmentIDs.add(v.getAssessmentID());
+		}
+		Map<Long, Integer> visitNoByAssessment = new HashMap<>();
+		if (!assessmentIDs.isEmpty()) {
+			for (ClinicalAssessment a : assessmentRepo.findAllById(assessmentIDs)) {
+				visitNoByAssessment.put(a.getAssessmentID(), a.getVisitNo());
+			}
+		}
 		List<AnnotationVersionSummary> result = new ArrayList<>();
-		for (AnnotationVersion v :
-				versionRepo.findByDocumentIDAndVersionNoIsNotNullAndDeletedFalseOrderByVersionNoDesc(imageID)) {
-			Integer visitNo = assessmentRepo.findById(v.getAssessmentID()).map(ClinicalAssessment::getVisitNo)
-					.orElse(null);
+		for (AnnotationVersion v : versions) {
+			Integer visitNo = visitNoByAssessment.get(v.getAssessmentID());
 			result.add(new AnnotationVersionSummary(v.getVersionNo(), v.getAssessmentID(), v.getCaseID(), visitNo,
 					v.getDoctorName(), v.getLastSavedAt(), v.getNote(), v.getAnnotationCount()));
 		}
@@ -356,12 +397,16 @@ public class CxrAnnotationService {
 	}
 
 	private AnnotationVersionResponse toResponse(Long caseID, AnnotationVersion v) {
+		return toResponse(caseID, v, markings(v));
+	}
+
+	private AnnotationVersionResponse toResponse(Long caseID, AnnotationVersion v, List<Annotation> markings) {
 		DicomReference dicom = null;
 		if (v.getStudyInstanceUID() != null || v.getSopInstanceUID() != null) {
 			dicom = new DicomReference(v.getStudyInstanceUID(), v.getSopInstanceUID());
 		}
 		List<AnnotationView> annotations = new ArrayList<>();
-		for (Annotation a : markings(v)) {
+		for (Annotation a : markings) {
 			annotations.add(new AnnotationView(a.getClientAnnotationID(), a.getTool(), a.getComment(),
 					a.getAuthorUserID(), a.getAuthorName(), a.getUpdatedAt(), readShape(a.getShape())));
 		}
