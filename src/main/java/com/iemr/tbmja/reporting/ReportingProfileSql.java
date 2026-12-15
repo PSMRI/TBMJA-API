@@ -29,7 +29,7 @@ final class ReportingProfileSql {
     /** The derived tables, swapped with the rest. */
     static final List<String> NAMES = List.of("tbmja_fact_ben_profile", "tbmja_fact_tb_suspected", "tbmja_fact_tb_document",
             "tbmja_fact_tb_result", "tbmja_fact_form_answer", "tbmja_fact_household_member", "tbmja_dim_household",
-            "tbmja_fact_ben_regid");
+            "tbmja_fact_ben_regid", "tbmja_fact_household_first");
 
     /** DROP old copies, CREATE the empty {@code _new} copy, its keys, and the live table on the first run. */
     static List<String> prepare(String R, Derived d) {
@@ -273,6 +273,20 @@ final class ReportingProfileSql {
                 + "  UNION SELECT t.beneficiaryId FROM " + I + ".t_form_response t WHERE t.beneficiaryId IS NOT NULL)";
         out.add(new Derived("tbmja_fact_ben_regid", regid, List.of("ADD KEY ix_regid_reg (BenRegId)"),
                 List.of(new ReportingEtlSql.Step("tbmja_fact_ben_regid", "INSERT INTO " + R + ".tbmja_fact_ben_regid_new\n" + regid))));
+
+        // households: each household's first registered member (earliest registration, then lowest BenRegId), the
+        // one member a household is counted on (TbScreeningService.householdReporting)
+        String first = "SELECT x.household_id, x.ben_reg_id\n"
+                + "FROM (SELECT h.household_id, m.ben_reg_id,\n"
+                + "             ROW_NUMBER() OVER (PARTITION BY h.household_id\n"
+                + "                                ORDER BY m.created_date IS NULL, m.created_date, m.ben_reg_id) rn\n"
+                + "      FROM " + R + ".tbmja_fact_ben_map_new m\n"
+                + "      JOIN " + R + ".tbmja_fact_ben_household_new h ON h.ben_reg_id = m.ben_reg_id) x\n"
+                + "WHERE x.rn = 1";
+        out.add(new Derived("tbmja_fact_household_first", first,
+                List.of("ADD PRIMARY KEY (household_id)", "ADD KEY ix_hhfirst_ben (ben_reg_id)"),
+                List.of(new ReportingEtlSql.Step("tbmja_fact_household_first",
+                        "INSERT INTO " + R + ".tbmja_fact_household_first_new\n" + first))));
         return out;
     }
 }

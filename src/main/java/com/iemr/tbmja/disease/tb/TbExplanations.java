@@ -73,7 +73,7 @@ final class TbExplanations {
         m.add(base("tnEligible", "Eligible for Truenat",
                 "Base for Truenat testing: every presumptive person, so it equals presumptive."));
         m.add(base("households", "Households enumerated",
-                "Unique households of the people registered in the selected area and dates (the same value as the households total).")
+                "Unique households whose first registered member was registered in the selected area and dates (the same value as the households total).")
                 .recordsCounted("Unique household ids of registered people, each counted once.")
                 .dateRule(REG_DATE));
         m.add(base("sputumCollected", "Sputum collected",
@@ -653,25 +653,26 @@ final class TbExplanations {
         String missing = MISSING_ADDRESS + " People with no household ID are not counted.";
         List<Metric> m = new ArrayList<>();
         m.add(metric(prefix + "total", "Households").count()
-                .meaning("Unique households of the people registered in the selected area and dates.")
-                .recordsCounted(HH_RECORDS).dateRule(REG_DATE + " A household counts when any member was registered in the range.")
+                .meaning("Unique households whose first registered member was registered in the selected area and dates; each household once.")
+                .recordsCounted(HH_RECORDS).dateRule(REG_DATE + " A household counts once, on the registration date of its first "
+                        + "registered member: it falls in the period, area and camp team of that member only.")
                 .filterRules(GEO_FILTERS).missingValues(missing));
         m.add(metric(prefix + "days", "Registration days").count()
-                .meaning("Number of different days on which a household member was registered.")
+                .meaning("Number of different days on which a household's first member was registered.")
                 .recordsCounted(HH_RECORDS).dateRule(REG_DATE).filterRules(GEO_FILTERS).missingValues(missing));
-        m.add(metric(prefix + "latest", "Latest registration").meaning("The most recent registration date of a household member.")
+        m.add(metric(prefix + "latest", "Latest registration").meaning("The most recent registration date of a household's first member.")
                 .recordsCounted(HH_RECORDS).dateRule(REG_DATE).filterRules(GEO_FILTERS).missingValues("Empty when no household is found."));
         m.add(metric(prefix + "villages", "Villages").count()
-                .meaning("Number of different villages in the household members' permanent addresses.")
+                .meaning("Number of different villages in the permanent addresses of the households' first members.")
                 .recordsCounted(HH_RECORDS).dateRule(REG_DATE).filterRules(GEO_FILTERS)
                 .missingValues("A blank village is not counted."));
         m.add(metric(prefix + "teams", "Camp teams").count()
-                .meaning("Number of different camp teams that registered the household members.")
+                .meaning("Number of different camp teams that registered the households' first members.")
                 .recordsCounted(HH_RECORDS).dateRule(REG_DATE).filterRules(GEO_FILTERS)
                 .missingValues("Members registered without a camp team are not counted here."));
         if (withRows) {
             m.add(metric(prefix + "rows.n", "Households (row)").count()
-                    .meaning("Unique households with a member registered on that day, in that state, district, block, village and camp team.")
+                    .meaning("Unique households whose first registered member was registered on that day, in that state, district, block, village and camp team.")
                     .recordsCounted(HH_RECORDS).dateRule(REG_DATE).filterRules(GEO_FILTERS)
                     .missingValues("A blank place or team is shown as —; members with no registration date are not listed."));
         }

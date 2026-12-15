@@ -145,6 +145,12 @@ class DocumentsCacheAndConfigTest {
             assertTrue(url.contains("scans/1.png"), url);
             assertTrue(url.contains("X-Amz-Expires=300"), url);
             assertFalse(new DocumentLinkSigner(p, " ").configured());
+            assertFalse(new DocumentLinkSigner(p, null).configured());
+            // a bucket set with spaces around it signs for the trimmed name, as streaming reads it
+            String spaced = new DocumentLinkSigner(p, "  xray-bucket \t").link("scans/1.png", Duration.ofMinutes(5));
+            assertEquals(java.net.URI.create(url).getHost(), java.net.URI.create(spaced).getHost(), spaced);
+            assertTrue(spaced.contains("://xray-bucket.") || spaced.contains("/xray-bucket/"), spaced);
+            assertFalse(spaced.contains("%20") || spaced.contains(" "), spaced);
         }
         try (S3Presigner p = presigner("", "")) {
             assertNotNull(p, "default credentials chain when no keys are set");
@@ -210,9 +216,10 @@ class DocumentsCacheAndConfigTest {
         when(signer.link(org.mockito.ArgumentMatchers.eq("k/1402.png"), org.mockito.ArgumentMatchers.any()))
                 .thenReturn("https://s3/k/1402.png?sig");
         TbScreeningService tb = mock(TbScreeningService.class);
-        when(tb.documentKeys(ID)).thenReturn(Map.of(1402L, "k/1402.png"));
+        when(tb.documentKeys(org.mockito.ArgumentMatchers.eq(ID), any())).thenReturn(Map.of(1402L, "k/1402.png"));
         List<Map<String, Object>> docs = profileDocs();
         List<Map<String, Object>> out = linking(signer, tb).withImageLinks(docs, ID);
+        org.mockito.Mockito.verify(tb).documentKeys(ID, List.of(1402L, 1400L));
         assertEquals("https://s3/k/1402.png?sig", out.get(0).get("url"));
         assertEquals(BeneficiaryController.IMAGE_LINK_TTL.toSeconds(), out.get(0).get("urlExpiresIn"));
         assertNull(out.get(1).get("url"), "not in S3 yet: no link");
@@ -229,7 +236,7 @@ class DocumentsCacheAndConfigTest {
         List<Map<String, Object>> out = linking(off, tb).withImageLinks(profileDocs(), ID);
         assertEquals(2, out.size());
         assertNull(out.get(0).get("url"));
-        org.mockito.Mockito.verify(tb, org.mockito.Mockito.never()).documentKeys(anyString());
+        org.mockito.Mockito.verify(tb, org.mockito.Mockito.never()).documentKeys(anyString(), any());
     }
 
     @Test
@@ -239,11 +246,11 @@ class DocumentsCacheAndConfigTest {
         when(signer.configured()).thenReturn(true);
         when(signer.link(anyString(), org.mockito.ArgumentMatchers.any())).thenThrow(new IllegalStateException("no creds"));
         TbScreeningService tb = mock(TbScreeningService.class);
-        when(tb.documentKeys(ID)).thenReturn(Map.of(1402L, "k/1402.png"));
+        when(tb.documentKeys(org.mockito.ArgumentMatchers.eq(ID), any())).thenReturn(Map.of(1402L, "k/1402.png"));
         assertNull(linking(signer, tb).withImageLinks(profileDocs(), ID).get(0).get("url"));
 
         TbScreeningService broken = mock(TbScreeningService.class);
-        when(broken.documentKeys(ID)).thenThrow(new IllegalStateException("db down"));
+        when(broken.documentKeys(org.mockito.ArgumentMatchers.eq(ID), any())).thenThrow(new IllegalStateException("db down"));
         assertNull(linking(signer, broken).withImageLinks(profileDocs(), ID).get(0).get("url"));
 
         assertTrue(linking(signer, tb).withImageLinks(null, ID).isEmpty());

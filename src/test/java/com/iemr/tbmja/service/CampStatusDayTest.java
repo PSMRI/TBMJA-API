@@ -1,6 +1,10 @@
 package com.iemr.tbmja.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.when;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -91,5 +95,54 @@ class CampStatusDayTest {
     void noRefreshYetUsesToday() {
         fake.reportingAsOf = null;
         assertEquals(NOW.toLocalDate(), camps(fake.reporting()).statusDay());
+    }
+
+    // ---------------------------------------------------------------- status day bound to the rows' run
+
+    @Test
+    void rowsAreTaggedWithTheRunTheyWereReadFrom() {
+        Reporting r = mock(Reporting.class);
+        when(r.asOf()).thenReturn("2026-12-10 02:00:00", "2026-12-11 02:00:00", "2026-12-11 02:00:00", "2026-12-11 02:00:00");
+        int[] reads = {0};
+        List<Map<String, Object>> rows = camps(r).withDataDay(() -> {
+            reads[0]++;
+            return List.of(new java.util.LinkedHashMap<>(Map.of("van", 12)));
+        });
+        // a run was published during the first read: read again, then the rows and their day match
+        assertEquals(2, reads[0]);
+        assertEquals("2026-12-11 02:00:00", rows.get(0).get(CampService.DATA_AS_OF));
+        assertEquals(12, rows.get(0).get("van"));
+
+        Reporting steady = mock(Reporting.class);
+        when(steady.asOf()).thenReturn("2026-12-10 02:00:00");
+        int[] once = {0};
+        camps(steady).withDataDay(() -> {
+            once[0]++;
+            return null;
+        });
+        assertEquals(1, once[0], "no run in between: one read");
+    }
+
+    @Test
+    void theStatusComesFromTheRowsRunNotTheLiveOne() {
+        fake.reportingAsOf = "2026-12-10 02:00:00";
+        campEndingOn("2026-12-09");
+        Reporting r = spy(fake.reporting());
+        // the run of 11 Dec is published while the camp rows are read: they are read again, from that run
+        when(r.asOf()).thenReturn("2026-12-10 02:00:00", "2026-12-11 02:00:00");
+        List<CampService.CampView> views = camps(r).campViews(dated());
+        assertEquals(1, views.size());
+        // status day 10 Dec (day before the 11 Dec run, capped at today): the camp that ended on 9 Dec is over
+        assertEquals(CampStatus.CONDUCTED, views.get(0).status());
+        assertEquals(2, fake.calls.stream().filter(c -> c.sql().contains("tbmja_agg_camp_day")).count());
+    }
+
+    @Test
+    void statusDayOfAGivenRun() {
+        CampService c = camps(fake.reporting());
+        assertEquals(LocalDate.of(2026, 12, 8), c.statusDay("2026-12-09 02:00:00"));
+        assertEquals(NOW.toLocalDate(), c.statusDay(null), "live tables: today");
+        assertEquals(NOW.toLocalDate(), c.statusDay("bad"));
+        assertNull(new CampService.CampRows(List.of(), null).asOf());
     }
 }

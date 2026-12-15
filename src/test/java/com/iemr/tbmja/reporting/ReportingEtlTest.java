@@ -278,6 +278,13 @@ class ReportingEtlTest {
         assertTrue(regid.shape().contains(D + ".m_beneficiaryregidmapping"), regid.shape());
         assertTrue(regid.shape().contains(I + ".tb_diagnostic_document"), regid.shape());
         assertTrue(ReportingProfileSql.NAMES.contains("tbmja_fact_ben_regid"));
+        // each household's first registered member, built from this run's people and households
+        ReportingProfileSql.Derived first = tables.stream().filter(t -> t.name().equals("tbmja_fact_household_first")).findFirst().orElseThrow();
+        assertTrue(first.shape().contains("ROW_NUMBER() OVER (PARTITION BY h.household_id"), first.shape());
+        assertTrue(first.shape().contains("ORDER BY m.created_date IS NULL, m.created_date, m.ben_reg_id"), first.shape());
+        assertTrue(first.shape().contains(R + ".tbmja_fact_ben_map_new") && first.shape().contains(R + ".tbmja_fact_ben_household_new"));
+        assertTrue(first.keys().contains("ADD PRIMARY KEY (household_id)"));
+        assertTrue(ReportingProfileSql.NAMES.contains("tbmja_fact_household_first"));
         for (ReportingProfileSql.Derived d : tables) {
             assertFalse(ReportingProfileSql.prepare(R, d).isEmpty());
             assertFalse(d.fill().isEmpty());

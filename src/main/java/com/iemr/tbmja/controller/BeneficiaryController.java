@@ -178,7 +178,9 @@ public class BeneficiaryController extends BaseApiController {
         Map<Long, String> keys = Map.of();
         if (signer != null && signer.configured()) {
             try {
-                keys = tb.documentKeys(id);
+                List<Object> ids = new ArrayList<>();
+                for (Object o : docs) if (o instanceof Map<?, ?> d && d.get("id") != null) ids.add(d.get("id"));
+                keys = tb.documentKeys(id, ids);
             } catch (RuntimeException err) {
                 Log.warn("documents.keys_failed", Log.err(err));
             }
