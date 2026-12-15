@@ -47,27 +47,12 @@ import com.iemr.tbmja.dto.clinicalassessment.dashboard.VillageResponse;
 @Repository
 public class DashboardRepo {
 
-	/**
-	 * The case and the beneficiary's newest identity mapping with details and address, found by
-	 * VanSerialNo + VanID first (van-registered beneficiaries), else by their own ID; see
-	 * BeneficiaryDetailsRepo#findProfile.
+	/*
+	 * The beneficiary's newest identity mapping with details (d) and address (a), found as on the case list; see
+	 * CaseListRepo. Each is a LEFT JOIN on a key, so a query joins only the ones it reads.
 	 */
-	private static final String CASE_AND_PERSON = """
-			  FROM t_clinical_assessment_case c
-			  LEFT JOIN db_identity.i_beneficiarymapping m
-			         ON m.BenMapId = (SELECT MAX(m2.BenMapId) FROM db_identity.i_beneficiarymapping m2
-			                           WHERE m2.BenRegId = c.BenRegID AND m2.Deleted = false)
-			  LEFT JOIN db_identity.i_beneficiarydetails d
-			         ON d.BeneficiaryDetailsId = COALESCE(
-			              (SELECT x.BeneficiaryDetailsId FROM db_identity.i_beneficiarydetails x
-			                WHERE x.VanSerialNo = m.BenDetailsId AND x.VanID = m.VanID LIMIT 1),
-			              m.BenDetailsId)
-			  LEFT JOIN db_identity.i_beneficiaryaddress a
-			         ON a.BenAddressID = COALESCE(
-			              (SELECT x.BenAddressID FROM db_identity.i_beneficiaryaddress x
-			                WHERE x.VanSerialNo = m.BenAddressId AND x.VanID = m.VanID LIMIT 1),
-			              m.BenAddressId)
-			""";
+	private static final String CASE_AND_DETAILS = " FROM t_clinical_assessment_case c\n" + CaseListRepo.JOIN_MAPPING
+			+ CaseListRepo.JOIN_DETAILS;
 
 	private final NamedParameterJdbcTemplate jdbc;
 
@@ -82,11 +67,14 @@ public class DashboardRepo {
 	public List<DashboardCaseRow> findCases(DashboardFilter filter) {
 		MapSqlParameterSource params = params(filter);
 		String villageCondition = "";
+		// The address is read only for the village filter.
+		String addressJoin = "";
 		if (filter.getVillageID() != null) {
 			villageCondition = """
 					   AND (CASE WHEN a.CurrVillageId IS NOT NULL THEN a.CurrVillageId ELSE a.PermVillageId END) = :villageID
 					""";
 			params.addValue("villageID", filter.getVillageID());
+			addressJoin = CaseListRepo.JOIN_ADDRESS;
 		}
 		return jdbc.query("""
 				SELECT c.CaseID, c.Status, c.StatusBeforeReview, c.DateListed, d.Gender, d.DOB,
@@ -99,7 +87,7 @@ public class DashboardRepo {
 				       EXISTS (SELECT 1 FROM t_clinical_assessment ra
 				                WHERE ra.CaseID = c.CaseID AND ra.IsDraft = false AND ra.Deleted = false
 				                  AND ra.CxrAvailable = true AND ra.SubmittedAt < :to) AS cxr_reviewed
-				""" + CASE_AND_PERSON + """
+				""" + CASE_AND_DETAILS + addressJoin + """
 				  LEFT JOIN tb_screening s ON s.id = c.LatestScreeningID
 				 WHERE c.VanID IN (:camps) AND c.Deleted = false AND c.Status <> 'WITHDRAWN'
 				   AND ( (c.DateListed >= :from AND c.DateListed < :to)
@@ -139,7 +127,8 @@ public class DashboardRepo {
 				SELECT DISTINCT
 				       CASE WHEN a.CurrVillageId IS NOT NULL THEN a.CurrVillageId ELSE a.PermVillageId END AS village_id,
 				       CASE WHEN a.CurrVillageId IS NOT NULL THEN a.CurrVillage ELSE a.PermVillage END AS village_name
-				""" + CASE_AND_PERSON + """
+				 FROM t_clinical_assessment_case c
+				""" + CaseListRepo.JOIN_MAPPING + CaseListRepo.JOIN_ADDRESS + """
 				 WHERE c.VanID IN (:camps) AND c.Deleted = false AND c.Status <> 'WITHDRAWN'
 				   AND (a.CurrVillageId IS NOT NULL OR a.PermVillageId IS NOT NULL)
 				 ORDER BY village_name
