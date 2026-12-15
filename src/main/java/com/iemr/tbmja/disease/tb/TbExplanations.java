@@ -72,6 +72,10 @@ final class TbExplanations {
                 "Base for chest X-ray completion: every screened person, so it equals screened."));
         m.add(base("tnEligible", "Eligible for Truenat",
                 "Base for Truenat testing: every presumptive person, so it equals presumptive."));
+        m.add(base("households", "Households enumerated",
+                "Unique households of the people registered in the selected area and dates (the same value as the households total).")
+                .recordsCounted("Unique household ids of registered people, each counted once.")
+                .dateRule(REG_DATE));
         m.add(base("sputumCollected", "Sputum collected",
                 "Screened people who had a sputum sample collected (any of their suspected-TB records marked sputum collected)."));
         String prev = "Compared with the same number of days just before the selected dates (for example 1 to 30 Nov "
@@ -112,7 +116,8 @@ final class TbExplanations {
             Map.entry("asymptomaticTb", "People with asymptomatic TB"), Map.entry("conf", "People with bacteriologically confirmed TB"),
             Map.entry("treated", "Confirmed people started on treatment"), Map.entry("newRelapseTreated", "New and relapse people on treatment"),
             Map.entry("rif", "People tested for Rifampicin resistance"), Map.entry("drtb", "People with RR/MDR-TB"),
-            Map.entry("drtbTreated", "RR/MDR-TB people on treatment"));
+            Map.entry("drtbTreated", "RR/MDR-TB people on treatment"),
+            Map.entry("households", "Households enumerated"));
 
     /** A cascade stage: a count, with its % against the previous stage (none for the first). */
     private static Metric stage(String id, String label, String meaning, String part, String whole) {
@@ -316,14 +321,44 @@ final class TbExplanations {
         m.add(metric("lists.over14Days", "Waiting over 14 days").count()
                 .formula("ageing 15-30 + ageing 31+")
                 .meaning("People in the list waiting more than 14 days, counted from the date given in ageingFrom."));
+        String splitMissing = "Null with a camp status filter or dateBasis=registration.";
+        String openItems = "noSputum + noCxr + noNaat + noDrtbTx + noTx";
         m.add(metric("byDistrict", "Follow-up lists by district").count()
                 .meaning("Each list's count per district of the person's permanent address, biggest total first.")
+                .formula("For each district: each list's count = people in that district meeting the list's rule (same rule as the list's count in lists)")
                 .recordsCounted(records).dateRule(date).filterRules(GEO_FILTERS)
-                .missingValues("Null with a camp status filter or dateBasis=registration."));
+                .missingValues(splitMissing));
+        m.add(metric("byDistrict.total", "Open items in the district").count()
+                .meaning("The district's list counts added up. A person in two lists (for example presumptive with neither "
+                        + "sputum nor chest X-ray) counts once in each, so this is open items, not people.")
+                .formula(openItems)
+                .recordsCounted(records).dateRule(date).filterRules(GEO_FILTERS)
+                .missingValues(splitMissing));
+        m.add(metric("byDistrict.share", "Share of all")
+                .meaning("A district's share of one list: its count of the list out of the list's count over all the "
+                        + "districts in byDistrict. Not sent by the server; worked out from the byDistrict rows.")
+                .percent("District's count of the list ÷ Sum of that list over all districts in byDistrict × 100",
+                        "The district's count of the list (for example byDistrict.noSputum)",
+                        "Sum of that list's count over all districts in byDistrict")
+                .recordsCounted(records).dateRule(date).filterRules(GEO_FILTERS)
+                .missingValues(splitMissing));
         m.add(metric("teamBacklog", "Follow-up lists by block team").count()
                 .meaning("Each list's count per camp team (van) that registered the person, biggest total first.")
+                .formula("For each camp team: each list's count = people of that team meeting the list's rule (same rule as the list's count in lists)")
                 .recordsCounted(records).dateRule(date).filterRules(GEO_FILTERS)
-                .missingValues("Null with a camp status filter or dateBasis=registration."));
+                .missingValues(splitMissing));
+        m.add(metric("teamBacklog.noTx", "Awaiting treatment").count()
+                .meaning("People of the camp team with TB detected (2.0) and no treatment start date (not in 3.0). "
+                        + TbIndicatorService.GAP_LOGIC.get("noTx").sheetBasis())
+                .formula(TbIndicatorService.GAP_LOGIC.get("noTx").formula())
+                .recordsCounted(records).dateRule(date).filterRules(GEO_FILTERS)
+                .missingValues(splitMissing));
+        m.add(metric("teamBacklog.total", "Open items").count()
+                .meaning("The camp team's list counts added up. A person in two lists (for example presumptive with neither "
+                        + "sputum nor chest X-ray) counts once in each, so this is open items, not people.")
+                .formula(openItems)
+                .recordsCounted(records).dateRule(date).filterRules(GEO_FILTERS)
+                .missingValues(splitMissing));
         return Explanation.of(
                 "People stuck between two steps of the TB cascade, who need follow-up, with how long they have been waiting.",
                 "TB not on treatment = 2.0 − 3.0. RR/MDR-TB not on DR-TB treatment = 4.1 − 5.0. Presumptive without "
@@ -679,7 +714,7 @@ final class TbExplanations {
         String campDate = "Camp visits inside the selected date range." + DATES_DEFAULT;
         List<Metric> m = new ArrayList<>();
         m.add(metric("camp.status", "Camp status")
-                .meaning("Ongoing if a camp team's last visit day in the village is today or later; Conducted if all visits are over; "
+                .meaning("Ongoing if a camp team's last visit day in the village is on or after the last day in the data (the day before the last nightly refresh, or today when the live tables are read); Conducted if all visits are over; "
                         + "No camp if there were no visits in the period.")
                 .recordsCounted("Camp team visits recorded in the village.").dateRule(campDate).filterRules(village));
         m.add(metric("camp.actualDays", "Actual camp days").count()

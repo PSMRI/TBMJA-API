@@ -39,7 +39,8 @@ public class CampController extends BaseApiController {
             Filters F = filters(req);
             // mop-up: camp villages whose coverage (default programme) is below app.camps.mop-up-threshold
             return com.iemr.tbmja.web.Explanation.attach(
-                    camps.campList(F, (villages, t) -> diseases.get(null).mopUpVillages(F, villages, t), mopUpThreshold),
+                    camps.campList(F, (villages, t) -> diseases.get(null).mopUpVillages(F, villages, t),
+                            (villages, t) -> diseases.get(null).mopUpVillageList(F, villages, t), mopUpThreshold),
                     com.iemr.tbmja.service.GeoExplanations.camps());
         });
     }

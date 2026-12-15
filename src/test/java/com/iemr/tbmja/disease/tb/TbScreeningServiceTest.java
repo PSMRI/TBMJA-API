@@ -419,7 +419,16 @@ class TbScreeningServiceTest {
                 "height", 160, "weight", 52.5, "systolic", 120, "diastolic", 80, "pregnant", 1, "isPregnant", "Yes",
                 "abha", "12345678901234", "nikshayId", "NK123456", "latitude", 26.1, "longitude", 91.7));
         assertNotNull(reporting().beneficiaryProfile(105100000000031582L));
-        assertNotNull(live().beneficiaryProfile(105100000000031582L));
+        Map<String, Object> p = live().beneficiaryProfile(105100000000031582L);
+        assertNotNull(p);
+        // ids go out as text: 105100000000031582 is past 2^53 and a JSON number loses digits in JavaScript
+        assertTrue(p.get("id") == null || p.get("id") instanceof String, String.valueOf(p.get("id")));
+        if (p.get("household") instanceof List<?> people) {
+            for (Object o : people) {
+                Object id = ((Map<?, ?>) o).get("id");
+                assertTrue(id == null || id instanceof String, String.valueOf(id));
+            }
+        }
     }
 
     @Test
@@ -443,6 +452,71 @@ class TbScreeningServiceTest {
         } catch (PageSupport.ApiError e) {
             assertNotNull(e.getMessage());
         }
+    }
+
+    /** Rows for a person whose tb_suspected.benRegID is blank: only m_beneficiaryregidmapping links the AMRIT id. */
+    private List<Map<String, Object>> amritIdRows(String sql) {
+        Map<String, Object> r = new LinkedHashMap<>();
+        if (sql.contains("regid")) {
+            r.put("BeneficiaryID", 387425841356L);
+            return List.of(r);
+        }
+        if (sql.contains("FROM db_iemr.tb_diagnostic_document") || sql.contains("tbmja_fact_tb_document")) {
+            r.put("id", 1402L);
+            r.put("beneficiary_id", 387425841356L);
+            r.put("document_type", "XRAY_CHEST_ANNOTATED");
+            r.put("content_type", "image/png");
+            r.put("s3_path", "x/1402.png");
+            return List.of(r);
+        }
+        return List.of();
+    }
+
+    private boolean documentQueryUsed(long amritId) {
+        return fake.calls.stream().anyMatch(c -> c.sql().contains("document_type IN") && c.params().containsValue(amritId));
+    }
+
+    @Test
+    void documentsFoundByTheAmritIdWhenBenRegIdIsBlankInSuspected() {
+        fake.rows = this::amritIdRows;
+        Map<String, Object> d = live().documentForBeneficiary(105100000000031582L, 1402L);
+        assertNotNull(d);
+        assertEquals("x/1402.png", d.get("s3_path"));
+        assertTrue(fake.ran("FROM db_identity.m_beneficiaryregidmapping WHERE BenRegId IN"), fake.allSql());
+        assertTrue(documentQueryUsed(387425841356L), fake.allSql());
+    }
+
+    @Test
+    void amritIdsReadTheNightlyCopyWithReporting() {
+        org.mockito.Mockito.when(fake.db.readsReporting()).thenReturn(true);
+        fake.rows = this::amritIdRows;
+        assertNotNull(reporting().documentForBeneficiary(105100000000031582L, 1402L));
+        assertTrue(fake.ran("tbmja_fact_ben_regid WHERE BenRegId IN"), fake.allSql());
+        assertFalse(fake.ran("db_identity.m_beneficiaryregidmapping"), fake.allSql());
+        assertTrue(documentQueryUsed(387425841356L), fake.allSql());
+    }
+
+    @Test
+    void amritIdLookupFailureKeepsTheOtherIds() {
+        fake.rows = sql -> {
+            if (sql.contains("regid")) throw new IllegalStateException("table not built yet");
+            return amritIdRows(sql);
+        };
+        // the copy is missing until the first nightly run after deploy: the profile still uses the other ids
+        assertNotNull(live().documentForBeneficiary(105100000000031582L, 1402L));
+        assertTrue(fake.ran("document_type IN"), fake.allSql());
+        assertFalse(documentQueryUsed(387425841356L), fake.allSql());
+    }
+
+    @Test
+    void documentKeysOfThePersonsImagesInS3() {
+        fake.rows = this::amritIdRows;
+        Map<Long, String> keys = live().documentKeys(105100000000031582L);
+        assertEquals(Map.of(1402L, "x/1402.png"), keys);
+        assertTrue(fake.ran("NULLIF(TRIM(s3_path), '') IS NOT NULL"), fake.allSql());
+        assertTrue(documentQueryUsed(387425841356L), fake.allSql());
+        assertTrue(live().documentKeys(0L).isEmpty());
+        assertTrue(live().documentKeys("abc").isEmpty());
     }
 
     @Test

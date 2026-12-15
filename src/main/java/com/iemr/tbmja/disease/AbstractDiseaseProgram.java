@@ -110,7 +110,8 @@ public abstract class AbstractDiseaseProgram implements DiseaseProgram {
                 .filter(Num::truthy).map(String::valueOf).toList());
         String masked = Fmt.maskName(full);
         Map<String, Object> r = new LinkedHashMap<>();
-        r.put("id", Num.truthy(b.get("id")) ? b.get("id") : null);
+        // as text: a person id (e.g. 105100000000031582) is past 2^53, so a JSON number loses digits in JavaScript
+        r.put("id", Num.truthy(b.get("id")) ? String.valueOf(b.get("id")) : null);
         r.put("name", Num.truthy(masked) ? masked : "—");
         r.put("ageSex", Num.truthy(b.get("ageSex")) ? b.get("ageSex") : Num.truthy(b.get("Gender")) ? b.get("Gender") : "—");
         return r;

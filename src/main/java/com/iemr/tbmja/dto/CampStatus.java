@@ -7,10 +7,10 @@ import java.util.Set;
 
 /**
  * Where a camp stands, from its visits only (AMRIT has no camp plans, so there is no "upcoming"
- * or "not conducted"): the team still recording visits today, or a camp held earlier.
+ * or "not conducted"): the team still recording visits on the last day of the data, or a camp held earlier.
  */
 public enum CampStatus {
-    /** The van recorded visits in this village today. */
+    /** The van recorded visits in this village on the status day (the last day of the data) or later. */
     ONGOING("Ongoing"),
     /** The van recorded visits in this village in the period, last on an earlier day. */
     CONDUCTED("Conducted");
@@ -21,8 +21,13 @@ public enum CampStatus {
         this.label = label;
     }
 
-    public static CampStatus derive(LocalDate lastVisitDay, LocalDate today) {
-        return lastVisitDay != null && !lastVisitDay.isBefore(today) ? ONGOING : CONDUCTED;
+    /**
+     * ONGOING when the camp's last visit day is on or after {@code statusDay}, else CONDUCTED. The status day is the
+     * last day the data holds (CampService.statusDay): the day before the last nightly refresh, so a team in the
+     * field on that day is ongoing even though today's visits are not in db_reporting yet.
+     */
+    public static CampStatus derive(LocalDate lastVisitDay, LocalDate statusDay) {
+        return lastVisitDay != null && !lastVisitDay.isBefore(statusDay) ? ONGOING : CONDUCTED;
     }
 
     /** Accepts "CONDUCTED", "conducted", "Ongoing"... */

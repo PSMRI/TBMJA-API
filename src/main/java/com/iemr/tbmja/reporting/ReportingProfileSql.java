@@ -28,7 +28,8 @@ final class ReportingProfileSql {
 
     /** The derived tables, swapped with the rest. */
     static final List<String> NAMES = List.of("tbmja_fact_ben_profile", "tbmja_fact_tb_suspected", "tbmja_fact_tb_document",
-            "tbmja_fact_tb_result", "tbmja_fact_form_answer", "tbmja_fact_household_member", "tbmja_dim_household");
+            "tbmja_fact_tb_result", "tbmja_fact_form_answer", "tbmja_fact_household_member", "tbmja_dim_household",
+            "tbmja_fact_ben_regid");
 
     /** DROP old copies, CREATE the empty {@code _new} copy, its keys, and the live table on the first run. */
     static List<String> prepare(String R, Derived d) {
@@ -262,6 +263,16 @@ final class ReportingProfileSql {
         out.add(new Derived("tbmja_dim_household", hh, List.of("ADD PRIMARY KEY (houseHoldDetailsId)",
                 "ADD KEY ix_hh_id (houseoldId, houseHoldDetailsId)", "ADD KEY ix_hh_village (villageid)"),
                 List.of(new ReportingEtlSql.Step("tbmja_dim_household", "INSERT INTO " + R + ".tbmja_dim_household_new\n" + hh))));
+
+        // withStopTbIds: BenRegId -> AMRIT BeneficiaryID, only for the ids documents, results and forms are keyed by
+        String regid = "SELECT rm.BenRegId, rm.BeneficiaryID\n"
+                + "FROM " + D + ".m_beneficiaryregidmapping rm\n"
+                + "WHERE rm.BenRegId IS NOT NULL AND rm.BeneficiaryID IN (\n"
+                + "  SELECT t.beneficiary_id FROM " + I + ".tb_diagnostic_document t WHERE t.beneficiary_id IS NOT NULL\n"
+                + "  UNION SELECT t.beneficiary_id FROM " + I + ".tb_diagnostic_result t WHERE t.beneficiary_id IS NOT NULL\n"
+                + "  UNION SELECT t.beneficiaryId FROM " + I + ".t_form_response t WHERE t.beneficiaryId IS NOT NULL)";
+        out.add(new Derived("tbmja_fact_ben_regid", regid, List.of("ADD KEY ix_regid_reg (BenRegId)"),
+                List.of(new ReportingEtlSql.Step("tbmja_fact_ben_regid", "INSERT INTO " + R + ".tbmja_fact_ben_regid_new\n" + regid))));
         return out;
     }
 }

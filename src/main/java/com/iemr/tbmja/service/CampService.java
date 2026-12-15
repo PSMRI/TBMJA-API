@@ -141,10 +141,27 @@ public class CampService {
 
     /** Camps in F's area and team with visits in F's dates, with status. */
     public List<CampView> campViews(Filters F) {
-        LocalDate d = today.get();
+        LocalDate d = statusDay();
         List<CampView> out = new ArrayList<>();
         for (Camp c : camps(F, true)) out.add(new CampView(c, CampStatus.derive(c.getEndDate(), d)));
         return out;
+    }
+
+    /**
+     * The day a camp's last visit is compared with ({@link CampStatus#derive}): the last day the data holds. The camps
+     * are read from db_reporting, refreshed nightly, so it has no visits of the refresh day: the status day is the day
+     * before the last successful refresh (never after today). Without db_reporting (live tables): today.
+     */
+    LocalDate statusDay() {
+        LocalDate d = today.get();
+        String asOf = reporting.asOf();
+        if (asOf == null || asOf.length() < 10) return d;
+        try {
+            LocalDate lastFull = LocalDate.parse(asOf.substring(0, 10)).minusDays(1);
+            return lastFull.isAfter(d) ? d : lastFull;
+        } catch (java.time.format.DateTimeParseException notADay) {
+            return d;
+        }
     }
 
     /** Every camp with visits in the period is conducted or ongoing, so all of them are active. */
@@ -319,6 +336,18 @@ public class CampService {
      * notConducted are null.
      */
     public Map<String, Object> campList(Filters F, java.util.function.BiFunction<Set<Integer>, Integer, Long> mopUp, int threshold) {
+        return campList(F, mopUp, null, threshold);
+    }
+
+    /**
+     * {@link #campList(Filters, java.util.function.BiFunction, int)} with the mop-up villages as a list too:
+     * {@code mopUpList} gets the finished camp villages and the threshold and answers the villages below it (null =
+     * unknown); summary.mopUp is then the list's size, so the two always match. Finished camp village: one with a
+     * camp in the period and no ongoing camp.
+     */
+    public Map<String, Object> campList(Filters F, java.util.function.BiFunction<Set<Integer>, Integer, Long> mopUp,
+                                        java.util.function.BiFunction<Set<Integer>, Integer, List<Map<String, Object>>> mopUpList,
+                                        int threshold) {
         Set<CampStatus> wanted = CampStatus.parseList(F.campStatus);
         List<CampView> all = campViews(F);
         Map<CampStatus, Long> counts = new EnumMap<>(CampStatus.class);
@@ -345,10 +374,18 @@ public class CampService {
         summary.put("ongoing", counts.get(CampStatus.ONGOING));
         summary.put("notConducted", null);   // needs camp plans (microplanning): AMRIT has none
         summary.put("planned", null);        // same
-        Set<Integer> campVillages = new LinkedHashSet<>(villages);
-        campVillages.remove(null);
-        summary.put("mopUp", mopUp == null ? null : mopUp.apply(campVillages, threshold));
-        summary.put("mopUpThreshold", mopUp == null ? null : threshold);
+        // mop-up only for finished camp villages: a village with an ongoing camp is still being screened
+        Set<Integer> ongoingVillages = new LinkedHashSet<>();
+        for (CampView v : all) if (v.status() == CampStatus.ONGOING) ongoingVillages.add(v.camp().getVillageId());
+        Set<Integer> finishedVillages = new LinkedHashSet<>(villages);
+        finishedVillages.removeAll(ongoingVillages);
+        finishedVillages.remove(null);
+        List<Map<String, Object>> mopUpVillages = mopUpList == null ? null : mopUpList.apply(finishedVillages, threshold);
+        Long mopUpCount = mopUpVillages != null ? Long.valueOf(mopUpVillages.size())
+                : mopUp == null ? null : mopUp.apply(finishedVillages, threshold);
+        boolean mopUpKnown = mopUpList != null || mopUp != null;
+        summary.put("mopUp", mopUpCount);
+        summary.put("mopUpThreshold", mopUpKnown ? threshold : null);
         summary.put("villages", villages.size());
         summary.put("teams", teams.size());
         summary.put("people", people);
@@ -357,6 +394,7 @@ public class CampService {
         body.put("summary", summary);
         body.put("sync", syncInfo.summary);
         body.put("camps", rows);
+        body.put("mopUpVillages", mopUpVillages);
         return body;
     }
 

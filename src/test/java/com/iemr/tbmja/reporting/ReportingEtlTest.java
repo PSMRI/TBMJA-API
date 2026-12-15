@@ -273,6 +273,11 @@ class ReportingEtlTest {
         }
         List<ReportingProfileSql.Derived> tables = ReportingProfileSql.tables(I, D, R);
         assertTrue(tables.stream().anyMatch(t -> t.name().equals("tbmja_fact_ben_profile")));
+        // BenRegId -> AMRIT BeneficiaryID for withStopTbIds, kept to the ids documents, results and forms use
+        ReportingProfileSql.Derived regid = tables.stream().filter(t -> t.name().equals("tbmja_fact_ben_regid")).findFirst().orElseThrow();
+        assertTrue(regid.shape().contains(D + ".m_beneficiaryregidmapping"), regid.shape());
+        assertTrue(regid.shape().contains(I + ".tb_diagnostic_document"), regid.shape());
+        assertTrue(ReportingProfileSql.NAMES.contains("tbmja_fact_ben_regid"));
         for (ReportingProfileSql.Derived d : tables) {
             assertFalse(ReportingProfileSql.prepare(R, d).isEmpty());
             assertFalse(d.fill().isEmpty());

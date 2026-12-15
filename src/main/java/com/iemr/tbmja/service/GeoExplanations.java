@@ -16,6 +16,9 @@ import static com.iemr.tbmja.web.Explanation.metric;
  */
 public final class GeoExplanations {
 
+    /** The day the ongoing / conducted status is compared with (CampService.statusDay). */
+    static final String LAST_DATA_DAY = "the last day in the data (the day before the last nightly refresh, or today when the live tables are read)";
+
     private GeoExplanations() {
     }
 
@@ -33,10 +36,11 @@ public final class GeoExplanations {
                 .meaning("Number of camps in the selected area and dates." + allCamps)
                 .recordsCounted(CAMP_RECORDS).dateRule(CAMP_DATE).filterRules(AREA).missingValues(CAMP_MISSING));
         m.add(metric("summary.conducted", "Conducted camps").count()
-                .meaning("Camps whose last visit day is before today.")
+                .meaning("Camps whose last visit day is before " + LAST_DATA_DAY + ".")
                 .recordsCounted(CAMP_RECORDS).dateRule(CAMP_DATE).filterRules(AREA).missingValues(CAMP_MISSING));
         m.add(metric("summary.ongoing", "Ongoing camps").count()
-                .meaning("Camps whose last visit day is today or later.")
+                .meaning("Camps whose last visit day is on or after " + LAST_DATA_DAY + ": the team was in the field "
+                        + "on the latest day the data holds. Today's visits are only in the data after the next refresh.")
                 .recordsCounted(CAMP_RECORDS).dateRule(CAMP_DATE).filterRules(AREA).missingValues(CAMP_MISSING));
         m.add(metric("summary.notConducted", "Camps not conducted")
                 .meaning("Planned camps that did not happen.")
@@ -45,12 +49,20 @@ public final class GeoExplanations {
                 .meaning("Camps planned for the period.")
                 .missingValues("Always null: AMRIT has no camp plans (microplanning)."));
         m.add(metric("summary.mopUp", "Villages needing mop-up").count()
-                .meaning("Villages that had a camp in the period where fewer than mopUpThreshold percent of the people "
-                        + "registered in the village were screened for TB.")
-                .formula("Count of camp villages where People screened ÷ People registered × 100 is below mopUpThreshold")
-                .recordsCounted("Villages with at least one camp in the selected area and dates." + allCamps)
+                .meaning("Finished camp villages (a camp in the period and no ongoing camp) where fewer than "
+                        + "mopUpThreshold percent of the people registered in the village were screened for TB. "
+                        + "Equals the number of rows in mopUpVillages.")
+                .formula("Count of finished camp villages where People screened ÷ People registered × 100 is below mopUpThreshold")
+                .recordsCounted("Villages with at least one camp in the selected area and dates and no ongoing camp." + allCamps)
                 .dateRule(CAMP_DATE).filterRules(AREA)
                 .missingValues("Villages with nobody registered are not counted."));
+        m.add(metric("mopUpVillages", "Villages needing mop-up (list)")
+                .meaning("The villages counted in summary.mopUp, lowest coverage first: villageId, villageName, enumerated "
+                        + "(people registered in the village), screened (people screened in the selected dates) and coverage.")
+                .formula("coverage = screened ÷ enumerated × 100, below mopUpThreshold")
+                .recordsCounted("Villages with at least one camp in the selected area and dates and no ongoing camp." + allCamps)
+                .dateRule(CAMP_DATE).filterRules(AREA)
+                .missingValues("Villages with nobody registered are left out. Null when the programme has no coverage."));
         m.add(metric("summary.mopUpThreshold", "Mop-up threshold")
                 .meaning("The coverage percent below which a camp village needs a mop-up camp. Set by the server (default 85)."));
         m.add(metric("summary.villages", "Villages with camps").count()
@@ -85,7 +97,7 @@ public final class GeoExplanations {
                 .meaning("Unique people the camp team saw in the village during the camp.")
                 .recordsCounted(CAMP_RECORDS).dateRule(CAMP_DATE).filterRules(AREA).missingValues(CAMP_MISSING));
         m.add(metric("camps.status", "Camp status")
-                .meaning("Ongoing if the camp's last visit day is today or later, otherwise Conducted.")
+                .meaning("Ongoing if the camp's last visit day is on or after " + LAST_DATA_DAY + ", otherwise Conducted.")
                 .recordsCounted(CAMP_RECORDS).dateRule(CAMP_DATE).filterRules(AREA));
         return Explanation.of(
                 "Camps in the selected area and dates: each camp is one camp team's visits to one village, with its days, "

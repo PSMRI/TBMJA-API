@@ -59,7 +59,8 @@ class DashboardEndpointsTest {
         DocumentStoreService docs = new DocumentStoreService("", "", "", "");
         mvc = MockMvcBuilders.standaloneSetup(
                 new DiseaseDashboardController(pages, diseases),
-                new BeneficiaryController(pages, diseases, tb, docs),
+                new BeneficiaryController(pages, diseases, tb, docs,
+                        new com.iemr.tbmja.service.clinicalassessment.DocumentLinkSigner(null, "")),
                 new GeoFilterController(pages, geo, coverage, camps),
                 new CampController(pages, camps, diseases, 85)).build();
     }
@@ -153,5 +154,84 @@ class DashboardEndpointsTest {
         MockHttpServletResponse r = call("/api/dashboard/matrix" + Q);
         assertTrue(r.getStatus() >= 500, String.valueOf(r.getStatus()));
         assertTrue(!r.getContentAsString().contains("secret table name"), r.getContentAsString());
+    }
+
+    // ------------------------------------------------------------------ breakdown export (format=csv / xlsx)
+
+    /** Village breakdown rows: 4021 Kothrud 50 of 100 screened, 4022 "Baner, East" 90 of 100. */
+    private void villageRows() {
+        fake.rows = sql -> {
+            if (sql.contains("COUNT(*) enumerated")) {
+                return List.of(area(4021, 100, 50), area(4022, 100, 90));
+            }
+            if (sql.contains("m_nikshay_village") && sql.contains("name")) {
+                return List.of(new FakeDb.AnyRow("id", 4021, "name", "Kothrud"),
+                        new FakeDb.AnyRow("id", 4022, "name", "Baner, East"));
+            }
+            return List.of(FakeDb.AnyRow.forSql(sql));
+        };
+    }
+
+    private static FakeDb.AnyRow area(int id, long enumerated, long screened) {
+        return new FakeDb.AnyRow("id", id, "enumerated", enumerated, "screened", screened, "presumptive", 7,
+                "detected", 2, "treated", 1, "cxrDone", 5, "abnormalCxr", 3, "sputum", 4, "naatTested", 4);
+    }
+
+    @Test
+    void breakdownDownloadsAsCsv() throws Exception {
+        villageRows();
+        MockHttpServletResponse r = call("/api/dashboard/breakdown" + Q + "&level=village&format=csv");
+        assertEquals(200, r.getStatus(), r.getContentAsString());
+        assertTrue(r.getContentType().startsWith("text/csv"), r.getContentType());
+        assertTrue(r.getHeader("Content-Disposition").contains("village-breakdown.csv"), r.getHeader("Content-Disposition"));
+        String csv = new String(r.getContentAsByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+        String[] lines = csv.replace("\uFEFF", "").split("\r\n");
+        assertEquals("Village ID,Village,People registered,People screened,Coverage %,Mop-up required,Presumptive TB,"
+                + "CXR done,Abnormal CXR,Sputum collected,NAAT tested,TB detected,Started treatment,Yield per lakh", lines[0]);
+        assertEquals(3, lines.length, csv);
+        // sorted by screened, biggest first, as the table; 50% below 85% needs mop-up; a comma in a name is quoted
+        assertTrue(lines[1].startsWith("4022,\"Baner, East\",100,90,90"), lines[1]);
+        assertTrue(lines[2].startsWith("4021,Kothrud,100,50,50"), lines[2]);
+        // mopUpRequired is written as Yes / No by the export
+        assertTrue(lines[2].contains(",Yes,"), lines[2]);
+        assertTrue(lines[1].contains(",No,"), lines[1]);
+    }
+
+    @Test
+    void breakdownDownloadsAsExcelWithTheLevelInTheName() throws Exception {
+        MockHttpServletResponse r = call("/api/dashboard/breakdown" + Q + "&level=district&format=xlsx");
+        assertEquals(200, r.getStatus(), r.getContentAsString());
+        assertTrue(r.getContentType().contains("spreadsheetml"), r.getContentType());
+        assertTrue(r.getHeader("Content-Disposition").contains("district-breakdown.xlsx"), r.getHeader("Content-Disposition"));
+        assertTrue(r.getContentAsByteArray().length > 0);
+    }
+
+    @Test
+    void breakdownWithoutAFormatStaysJson() throws Exception {
+        villageRows();
+        MockHttpServletResponse r = call("/api/dashboard/breakdown" + Q + "&level=village");
+        assertEquals(200, r.getStatus());
+        assertTrue(r.getContentType().contains("json"), r.getContentType());
+        assertTrue(r.getContentAsString().contains("\"rows\""), r.getContentAsString());
+        assertTrue(r.getContentAsString().contains("\"explanation\""), r.getContentAsString());
+    }
+
+    @Test
+    void breakdownWithABadFormatIsABadRequest() throws Exception {
+        MockHttpServletResponse r = call("/api/dashboard/breakdown" + Q + "&level=village&format=pdf");
+        assertEquals(400, r.getStatus());
+        assertTrue(r.getContentAsString().contains("bad-format"), r.getContentAsString());
+    }
+
+    @Test
+    void aHugeBreakdownExportIsRefused() {
+        List<Map<String, Object>> rows = new java.util.ArrayList<>();
+        Map<String, Object> one = Map.of("id", "1");
+        for (int i = 0; i <= DiseaseDashboardController.EXPORT_MAX; i++) rows.add(one);
+        PageSupport.ApiError e = org.junit.jupiter.api.Assertions.assertThrows(PageSupport.ApiError.class,
+                () -> DiseaseDashboardController.exportBreakdown("csv", Map.of("level", "village", "rows", rows)));
+        assertEquals("too-many-rows", e.getMessage());
+        // no level: generic header and name
+        assertEquals(200, DiseaseDashboardController.exportBreakdown("csv", null).getStatusCode().value());
     }
 }

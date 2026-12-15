@@ -63,4 +63,24 @@ class OutcomeAndWeeklyKeysTest {
         assertEquals(false, marked.get(0).get("partial"));
         assertEquals(true, marked.get(1).get("partial"));
     }
+
+    @Test
+    void householdsGoIntoTheirWeekAndAddMissingWeeks() {
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("weekStart", LocalDate.of(2026, 12, 9));
+        r.put("n", 150L);
+        List<Map<String, Object>> weeks = List.of(TbScreeningService.weekRow(r));
+        assertEquals(0L, weeks.get(0).get("households"));
+        List<Map<String, Object>> hh = List.of(
+                new LinkedHashMap<>(Map.of("weekStart", LocalDate.of(2026, 12, 8), "n", 40L)),
+                new LinkedHashMap<>(Map.of("weekStart", LocalDate.of(2026, 11, 25), "n", 7L)));
+        List<Map<String, Object>> out = TbScreeningService.withHouseholds(weeks, hh);
+        assertEquals(2, out.size());
+        assertEquals("2026-11-23", out.get(0).get("date"));   // a week with households only, zero screened
+        assertEquals(7L, out.get(0).get("households"));
+        assertEquals(0L, out.get(0).get("screened"));
+        assertEquals("2026-12-07", out.get(1).get("date"));
+        assertEquals(40L, out.get(1).get("households"));
+        assertEquals(150L, out.get(1).get("screened"));
+    }
 }

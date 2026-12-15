@@ -166,7 +166,8 @@ class DocumentsCacheAndConfigTest {
         when(tb.documentForBeneficiary(anyString(), anyLong())).thenReturn(doc);
         DiseaseProgram program = mock(DiseaseProgram.class);
         when(program.code()).thenReturn("tb");
-        return new BeneficiaryController(new PageSupport(null, null, null), new DiseaseRegistry(List.of(program)), tb, docs);
+        return new BeneficiaryController(new PageSupport(null, null, null), new DiseaseRegistry(List.of(program)), tb, docs,
+                new com.iemr.tbmja.service.clinicalassessment.DocumentLinkSigner(null, ""));
     }
 
     private static DocumentStoreService docs(DocumentStoreService.StoredFile file) {
@@ -178,6 +179,75 @@ class DocumentsCacheAndConfigTest {
 
     private static DocumentStoreService.StoredFile file(String type, Long len) {
         return new DocumentStoreService.StoredFile(new ByteArrayInputStream("DATA".getBytes(StandardCharsets.UTF_8)), type, len);
+    }
+
+    // ------------------------------------------------------------------ signed image links in the profile
+
+    private static List<Map<String, Object>> profileDocs() {
+        Map<String, Object> png = new LinkedHashMap<>();
+        png.put("id", 1402L);
+        png.put("contentType", "image/png");
+        png.put("inS3", true);
+        Map<String, Object> waiting = new LinkedHashMap<>();
+        waiting.put("id", 1400L);
+        waiting.put("inS3", false);
+        return List.of(png, waiting);
+    }
+
+    private BeneficiaryController linking(com.iemr.tbmja.service.clinicalassessment.DocumentLinkSigner signer,
+                                          TbScreeningService tb) {
+        DiseaseProgram program = mock(DiseaseProgram.class);
+        when(program.code()).thenReturn("tb");
+        return new BeneficiaryController(new PageSupport(null, null, null), new DiseaseRegistry(List.of(program)), tb,
+                docs(null), signer);
+    }
+
+    @Test
+    void profileImagesGetASignedLink() {
+        com.iemr.tbmja.service.clinicalassessment.DocumentLinkSigner signer =
+                mock(com.iemr.tbmja.service.clinicalassessment.DocumentLinkSigner.class);
+        when(signer.configured()).thenReturn(true);
+        when(signer.link(org.mockito.ArgumentMatchers.eq("k/1402.png"), org.mockito.ArgumentMatchers.any()))
+                .thenReturn("https://s3/k/1402.png?sig");
+        TbScreeningService tb = mock(TbScreeningService.class);
+        when(tb.documentKeys(ID)).thenReturn(Map.of(1402L, "k/1402.png"));
+        List<Map<String, Object>> docs = profileDocs();
+        List<Map<String, Object>> out = linking(signer, tb).withImageLinks(docs, ID);
+        assertEquals("https://s3/k/1402.png?sig", out.get(0).get("url"));
+        assertEquals(BeneficiaryController.IMAGE_LINK_TTL.toSeconds(), out.get(0).get("urlExpiresIn"));
+        assertNull(out.get(1).get("url"), "not in S3 yet: no link");
+        assertNull(out.get(1).get("urlExpiresIn"));
+        assertEquals("image/png", out.get(0).get("contentType"), "the other fields stay");
+        assertFalse(docs.get(0).containsKey("url"), "the cached profile keeps no link");
+    }
+
+    @Test
+    void noBucketMeansNoLinkAndNoLookup() {
+        com.iemr.tbmja.service.clinicalassessment.DocumentLinkSigner off =
+                new com.iemr.tbmja.service.clinicalassessment.DocumentLinkSigner(null, "");
+        TbScreeningService tb = mock(TbScreeningService.class);
+        List<Map<String, Object>> out = linking(off, tb).withImageLinks(profileDocs(), ID);
+        assertEquals(2, out.size());
+        assertNull(out.get(0).get("url"));
+        org.mockito.Mockito.verify(tb, org.mockito.Mockito.never()).documentKeys(anyString());
+    }
+
+    @Test
+    void aFailedLinkOrKeyLookupStillSendsTheProfile() {
+        com.iemr.tbmja.service.clinicalassessment.DocumentLinkSigner signer =
+                mock(com.iemr.tbmja.service.clinicalassessment.DocumentLinkSigner.class);
+        when(signer.configured()).thenReturn(true);
+        when(signer.link(anyString(), org.mockito.ArgumentMatchers.any())).thenThrow(new IllegalStateException("no creds"));
+        TbScreeningService tb = mock(TbScreeningService.class);
+        when(tb.documentKeys(ID)).thenReturn(Map.of(1402L, "k/1402.png"));
+        assertNull(linking(signer, tb).withImageLinks(profileDocs(), ID).get(0).get("url"));
+
+        TbScreeningService broken = mock(TbScreeningService.class);
+        when(broken.documentKeys(ID)).thenThrow(new IllegalStateException("db down"));
+        assertNull(linking(signer, broken).withImageLinks(profileDocs(), ID).get(0).get("url"));
+
+        assertTrue(linking(signer, tb).withImageLinks(null, ID).isEmpty());
+        assertTrue(linking(signer, tb).withImageLinks(List.of(), ID).isEmpty());
     }
 
     @Test

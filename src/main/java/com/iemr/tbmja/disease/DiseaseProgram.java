@@ -51,6 +51,11 @@ public interface DiseaseProgram {
         return null;
     }
 
+    /** {@link #mopUpVillages} as a list of villages; null when the programme cannot tell. */
+    default List<Map<String, Object>> mopUpVillageList(Filters f, java.util.Set<Integer> villages, int threshold) {
+        return null;
+    }
+
     /** Programme indicators with their logic; 404 not-available when a programme has none yet. */
     default Map<String, Object> indicators(Filters f) {
         throw new com.iemr.tbmja.web.PageSupport.ApiError(404, "not-available");
