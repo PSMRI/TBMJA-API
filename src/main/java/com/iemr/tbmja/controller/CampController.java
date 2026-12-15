@@ -37,10 +37,25 @@ public class CampController extends BaseApiController {
     public ResponseEntity<Object> list(HttpServletRequest req) {
         return respond(req, () -> {
             Filters F = filters(req);
-            // mop-up: camp villages whose coverage (default programme) is below app.camps.mop-up-threshold
+            // mop-up: camp villages whose coverage (default programme) is below app.camps.mop-up-threshold.
+            // Coverage ignores the camp-status limit (the list is status-independent), keeping area, team and dates.
+            Filters coverageF = mopUpFilters(F);
             return com.iemr.tbmja.web.Explanation.attach(
-                    camps.campList(F, (villages, t) -> diseases.get(null).mopUpVillages(F, villages, t), mopUpThreshold),
+                    camps.campList(F, (villages, t) -> diseases.get(null).mopUpVillages(coverageF, villages, t),
+                            (villages, t) -> diseases.get(null).mopUpVillageList(coverageF, villages, t), mopUpThreshold),
                     com.iemr.tbmja.service.GeoExplanations.camps());
         });
+    }
+
+    /**
+     * The filters the mop-up coverage is read with: a copy of {@code F} without campStatus and its camp windows,
+     * so a finished village is not left out of its own coverage when the list is limited to ongoing camps.
+     * Area, team, dates and the user's scope stay.
+     */
+    public static Filters mopUpFilters(Filters F) {
+        Filters f = F.copy();
+        f.campStatus = "";
+        f.campWindows = null;
+        return f;
     }
 }

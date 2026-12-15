@@ -97,8 +97,46 @@ public class DiseaseDashboardController extends BaseApiController {
     /** Screening, coverage and TB yield per area one level below the selection; level= picks another level. */
     @GetMapping({"/api/dashboard/breakdown", "/api/{disease}/dashboard/breakdown"})
     public ResponseEntity<Object> breakdown(HttpServletRequest req, @PathVariable(required = false) String disease) {
-        return respond(req, () -> explained(disease, "breakdown",
-                withMopUp(program(disease).breakdown(filters(req), param(req, "level")), mopUpThreshold)));
+        // format=csv / xlsx: the same rows as a file (as the beneficiaries export); no format: JSON as before.
+        // Inside respond, so a bad format is a 400 bad-format.
+        return respond(req, () -> {
+            String format = com.iemr.tbmja.web.Export.format(param(req, "format"));
+            Map<String, Object> body = withMopUp(program(disease).breakdown(filters(req), param(req, "level")), mopUpThreshold);
+            return format == null ? explained(disease, "breakdown", body) : exportBreakdown(format, body);
+        });
+    }
+
+    /** Most rows one breakdown export may hold, as the other exports. */
+    static final int EXPORT_MAX = 50_000;
+
+    /** Column header of the area id and name per breakdown level. */
+    static final Map<String, String> LEVEL_LABELS = Map.of(
+            "state", "State", "district", "District", "tu", "Block/TU", "facility", "PHI", "village", "Village");
+
+    /** The breakdown rows (with mopUpRequired) as CSV / Excel, file named after the level: village-breakdown.csv. */
+    @SuppressWarnings("unchecked")
+    static ResponseEntity<Object> exportBreakdown(String format, Map<String, Object> body) {
+        List<Map<String, Object>> rows = body != null && body.get("rows") instanceof List<?> l
+                ? (List<Map<String, Object>>) l : List.of();
+        if (rows.size() > EXPORT_MAX) throw new PageSupport.ApiError(400, "too-many-rows");
+        String level = body == null || body.get("level") == null ? "area" : String.valueOf(body.get("level"));
+        String label = LEVEL_LABELS.getOrDefault(level, "Area");
+        List<com.iemr.tbmja.web.Export.Column> cols = List.of(
+                new com.iemr.tbmja.web.Export.Column(label + " ID", "id"),
+                new com.iemr.tbmja.web.Export.Column(label, "name"),
+                new com.iemr.tbmja.web.Export.Column("People registered", "enumerated"),
+                new com.iemr.tbmja.web.Export.Column("People screened", "screened"),
+                new com.iemr.tbmja.web.Export.Column("Coverage %", "coverage"),
+                new com.iemr.tbmja.web.Export.Column("Mop-up required", "mopUpRequired"),
+                new com.iemr.tbmja.web.Export.Column("Presumptive TB", "presumptive"),
+                new com.iemr.tbmja.web.Export.Column("CXR done", "cxrDone"),
+                new com.iemr.tbmja.web.Export.Column("Abnormal CXR", "abnormalCxr"),
+                new com.iemr.tbmja.web.Export.Column("Sputum collected", "sputum"),
+                new com.iemr.tbmja.web.Export.Column("NAAT tested", "naatTested"),
+                new com.iemr.tbmja.web.Export.Column("TB detected", "detected"),
+                new com.iemr.tbmja.web.Export.Column("Started treatment", "treated"),
+                new com.iemr.tbmja.web.Export.Column("Yield per lakh", "yieldPerLakh"));
+        return com.iemr.tbmja.web.Export.file(format, level + "-breakdown", cols, rows);
     }
 
     /** Coverage % below which an area needs a mop-up camp (the same setting as the camps' mop-up count). */

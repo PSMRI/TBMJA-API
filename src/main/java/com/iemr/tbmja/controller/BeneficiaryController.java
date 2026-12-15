@@ -3,6 +3,9 @@ package com.iemr.tbmja.controller;
 import com.iemr.tbmja.disease.DiseaseRegistry;
 import com.iemr.tbmja.disease.tb.TbScreeningService;
 import com.iemr.tbmja.service.DocumentStoreService;
+import com.iemr.tbmja.service.clinicalassessment.DocumentLinkSigner;
+import com.iemr.tbmja.support.Log;
+import com.iemr.tbmja.support.Num;
 import com.iemr.tbmja.web.PageSupport;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpHeaders;
@@ -12,6 +15,10 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -24,13 +31,19 @@ public class BeneficiaryController extends BaseApiController {
     private final DiseaseRegistry diseases;
     private final TbScreeningService tb;
     private final DocumentStoreService documents;
+    private final DocumentLinkSigner signer;
+
+    /** How long the signed link of a profile image works (as the clinical assessment's document links). */
+    public static final Duration IMAGE_LINK_TTL = Duration.ofMinutes(
+            com.iemr.tbmja.constants.ClinicalAssessmentConstants.DOCUMENT_LINK_MINUTES);
 
     public BeneficiaryController(PageSupport pages, DiseaseRegistry diseases, TbScreeningService tb,
-                                 DocumentStoreService documents) {
+                                 DocumentStoreService documents, DocumentLinkSigner signer) {
         super(pages);
         this.diseases = diseases;
         this.tb = tb;
         this.documents = documents;
+        this.signer = signer;
     }
 
     /**
@@ -148,7 +161,48 @@ public class BeneficiaryController extends BaseApiController {
             if (card == null) throw new PageSupport.ApiError(404, "not-found");
             Map<String, Object> out = new java.util.LinkedHashMap<>(card);
             out.put("documentsViewer", documents.enabled());
+            out.put("documents", withImageLinks(out.get("documents"), id));
             return out;
         });
+    }
+
+    /**
+     * The profile's documents, each with {@code url}: a signed S3 link that opens the image directly (no token,
+     * no other API call) for {@link #IMAGE_LINK_TTL}, and {@code urlExpiresIn} in seconds. Both are null when the
+     * image is not in S3 yet, the bucket is not set, or the link cannot be made; the profile is sent either way.
+     * Signed on each request, after the profile cache, so a link is never older than the request.
+     */
+    @SuppressWarnings("unchecked")
+    public List<Map<String, Object>> withImageLinks(Object documentsValue, String id) {
+        if (!(documentsValue instanceof List<?> docs) || docs.isEmpty()) return new ArrayList<>();
+        Map<Long, String> keys = Map.of();
+        if (signer != null && signer.configured()) {
+            try {
+                List<Object> ids = new ArrayList<>();
+                for (Object o : docs) if (o instanceof Map<?, ?> d && d.get("id") != null) ids.add(d.get("id"));
+                keys = tb.documentKeys(id, ids);
+            } catch (RuntimeException err) {
+                Log.warn("documents.keys_failed", Log.err(err));
+            }
+        }
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Object o : docs) {
+            // a copy: the cached profile must not keep a link
+            Map<String, Object> d = new LinkedHashMap<>((Map<String, Object>) o);
+            String key = keys.get(Num.l(d.get("id")));
+            String url = null;
+            if (key != null) {
+                try {
+                    url = signer.link(key, IMAGE_LINK_TTL);
+                } catch (RuntimeException err) {
+                    Log.warn("documents.link_failed", Map.of("documentId", String.valueOf(d.get("id")),
+                            "error", String.valueOf(err.getMessage())));
+                }
+            }
+            d.put("url", url);
+            d.put("urlExpiresIn", url == null ? null : IMAGE_LINK_TTL.toSeconds());
+            out.add(d);
+        }
+        return out;
     }
 }

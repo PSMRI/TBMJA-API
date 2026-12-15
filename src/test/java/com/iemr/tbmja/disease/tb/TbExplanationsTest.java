@@ -153,6 +153,7 @@ class TbExplanationsTest {
         for (Map<String, Object> m : metrics) ids.add(m.get("id"));
         Set<Object> keys = new HashSet<>(TbScreeningService.shapeOutcomes(Map.of()).keySet());
         keys.add("sputumCollected");
+        keys.add("households");
         for (String k : TbScreeningService.CHANGE_KEYS) keys.add("change." + k);
         keys.addAll(List.of("tbFound.bacteriologicallyConfirmed", "tbFound.rifampicinResistant", "tbFound.clinicallyDiagnosed"));
         assertEquals(keys, ids);

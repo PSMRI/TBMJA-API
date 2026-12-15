@@ -53,6 +53,11 @@ public class TbDiseaseProgram extends AbstractDiseaseProgram {
     }
 
     @Override
+    public java.util.List<Map<String, Object>> mopUpVillageList(Filters f, java.util.Set<Integer> villages, int threshold) {
+        return indicators.mopUpVillageList(f, villages, threshold);
+    }
+
+    @Override
     public Map<String, Object> coverage(Filters f) {
         return tb.coverageCounts(f);
     }

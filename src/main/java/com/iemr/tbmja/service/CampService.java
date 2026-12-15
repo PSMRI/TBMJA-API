@@ -141,10 +141,33 @@ public class CampService {
 
     /** Camps in F's area and team with visits in F's dates, with status. */
     public List<CampView> campViews(Filters F) {
-        LocalDate d = today.get();
+        CampRows rows = campRows(F, true);
+        // the status day of the data run these camp rows came from, not of whichever run is live now
+        LocalDate d = statusDay(rows.asOf());
         List<CampView> out = new ArrayList<>();
-        for (Camp c : camps(F, true)) out.add(new CampView(c, CampStatus.derive(c.getEndDate(), d)));
+        for (Camp c : rows.camps()) out.add(new CampView(c, CampStatus.derive(c.getEndDate(), d)));
         return out;
+    }
+
+    /**
+     * The day a camp's last visit is compared with ({@link CampStatus#derive}): the last day the data holds. The camps
+     * are read from db_reporting, refreshed nightly, so it has no visits of the refresh day: the status day is the day
+     * before the last successful refresh (never after today). Without db_reporting (live tables): today.
+     */
+    LocalDate statusDay() {
+        return statusDay(reporting.asOf());
+    }
+
+    /** {@link #statusDay()} for the run that finished at {@code asOf} (null: live tables, today). */
+    LocalDate statusDay(String asOf) {
+        LocalDate d = today.get();
+        if (asOf == null || asOf.length() < 10) return d;
+        try {
+            LocalDate lastFull = LocalDate.parse(asOf.substring(0, 10)).minusDays(1);
+            return lastFull.isAfter(d) ? d : lastFull;
+        } catch (java.time.format.DateTimeParseException notADay) {
+            return d;
+        }
     }
 
     /** Every camp with visits in the period is conducted or ongoing, so all of them are active. */
@@ -157,8 +180,41 @@ public class CampService {
         return camps(F, false);
     }
 
+    /** Camp rows with the db_reporting run they were read from (asOf; null when read from the live tables). */
+    record CampRows(List<Camp> camps, String asOf) { }
+
+    /** Column added to each cached camp row: the db_reporting run (asOf) the row was read from. */
+    static final String DATA_AS_OF = "dataAsOf";
+
     private List<Camp> camps(Filters F, boolean inPeriod) {
-        if (F.denyGeo) return List.of();
+        return campRows(F, inPeriod).camps();
+    }
+
+    /**
+     * Reads rows from db_reporting and tags each with the run they belong to: asOf is read before and after the
+     * query, and the query is run once more when a nightly run was published in between, so the rows and their
+     * asOf come from the same run. Cached together, so a status is never worked out from another run's day.
+     */
+    List<Map<String, Object>> withDataDay(java.util.function.Supplier<List<Map<String, Object>>> read) {
+        List<Map<String, Object>> rows = List.of();
+        String asOf = null;
+        for (int i = 0; i < 2; i++) {
+            String before = reporting.asOf();
+            rows = read.get();
+            asOf = reporting.asOf();
+            if (java.util.Objects.equals(before, asOf)) break;
+        }
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> r : rows == null ? List.<Map<String, Object>>of() : rows) {
+            Map<String, Object> m = new LinkedHashMap<>(r);
+            m.put(DATA_AS_OF, asOf);
+            out.add(m);
+        }
+        return out;
+    }
+
+    private CampRows campRows(Filters F, boolean inPeriod) {
+        if (F.denyGeo) return new CampRows(List.of(), null);
         Filters key = F.copy();
         key.campWindows = null;
         key.campStatus = "";
@@ -167,10 +223,10 @@ public class CampService {
             key.to = "";
         }
         List<Map<String, Object>> rows = cache.filter("camps:" + (inPeriod ? "period" : "all"), key, ROWS, () -> {
-            List<Map<String, Object>> fast = reporting.attempt("camps.agg", () -> {
+            List<Map<String, Object>> fast = reporting.attempt("camps.agg", () -> withDataDay(() -> {
                 Map<String, Object> params = GeoService.filterParams(key);
                 return db.iemr(aggCampSql(key, params), params);
-            });
+            }));
             if (fast != null) return fast;
             return NativeQueryRepository.checked("camps.fromVisits", () -> {
                 Map<String, Object> params = GeoService.filterParams(key);
@@ -178,14 +234,18 @@ public class CampService {
             });
         });
         List<Camp> out = new ArrayList<>();
-        if (rows == null) return out;
+        if (rows == null) return new CampRows(out, null);
+        String asOf = null;
         for (Map<String, Object> r : rows) {
+            if (asOf == null && r.get(DATA_AS_OF) != null) asOf = String.valueOf(r.get(DATA_AS_OF));
             out.add(new Camp(Num.i(r.get("van")), intOrNull(r.get("state")), intOrNull(r.get("district")),
                     intOrNull(r.get("tu")), intOrNull(r.get("facility")), intOrNull(r.get("village")),
                     LocalDate.parse(String.valueOf(r.get("firstDay"))), LocalDate.parse(String.valueOf(r.get("lastDay"))),
                     Num.i(r.get("days")), Num.l(r.get("people")), r.get("syncedAt") == null ? null : String.valueOf(r.get("syncedAt"))));
         }
-        return out;
+        // rows cached before they carried their run: the live run (db_reporting on); live tables: none
+        if (asOf == null && reporting.enabled()) asOf = reporting.asOf();
+        return new CampRows(out, asOf);
     }
 
     /**
@@ -319,6 +379,18 @@ public class CampService {
      * notConducted are null.
      */
     public Map<String, Object> campList(Filters F, java.util.function.BiFunction<Set<Integer>, Integer, Long> mopUp, int threshold) {
+        return campList(F, mopUp, null, threshold);
+    }
+
+    /**
+     * {@link #campList(Filters, java.util.function.BiFunction, int)} with the mop-up villages as a list too:
+     * {@code mopUpList} gets the finished camp villages and the threshold and answers the villages below it (null =
+     * unknown); summary.mopUp is then the list's size, so the two always match. Finished camp village: one with a
+     * camp in the period and no ongoing camp.
+     */
+    public Map<String, Object> campList(Filters F, java.util.function.BiFunction<Set<Integer>, Integer, Long> mopUp,
+                                        java.util.function.BiFunction<Set<Integer>, Integer, List<Map<String, Object>>> mopUpList,
+                                        int threshold) {
         Set<CampStatus> wanted = CampStatus.parseList(F.campStatus);
         List<CampView> all = campViews(F);
         Map<CampStatus, Long> counts = new EnumMap<>(CampStatus.class);
@@ -345,10 +417,18 @@ public class CampService {
         summary.put("ongoing", counts.get(CampStatus.ONGOING));
         summary.put("notConducted", null);   // needs camp plans (microplanning): AMRIT has none
         summary.put("planned", null);        // same
-        Set<Integer> campVillages = new LinkedHashSet<>(villages);
-        campVillages.remove(null);
-        summary.put("mopUp", mopUp == null ? null : mopUp.apply(campVillages, threshold));
-        summary.put("mopUpThreshold", mopUp == null ? null : threshold);
+        // mop-up only for finished camp villages: a village with an ongoing camp is still being screened
+        Set<Integer> ongoingVillages = new LinkedHashSet<>();
+        for (CampView v : all) if (v.status() == CampStatus.ONGOING) ongoingVillages.add(v.camp().getVillageId());
+        Set<Integer> finishedVillages = new LinkedHashSet<>(villages);
+        finishedVillages.removeAll(ongoingVillages);
+        finishedVillages.remove(null);
+        List<Map<String, Object>> mopUpVillages = mopUpList == null ? null : mopUpList.apply(finishedVillages, threshold);
+        Long mopUpCount = mopUpVillages != null ? Long.valueOf(mopUpVillages.size())
+                : mopUp == null ? null : mopUp.apply(finishedVillages, threshold);
+        boolean mopUpKnown = mopUpList != null || mopUp != null;
+        summary.put("mopUp", mopUpCount);
+        summary.put("mopUpThreshold", mopUpKnown ? threshold : null);
         summary.put("villages", villages.size());
         summary.put("teams", teams.size());
         summary.put("people", people);
@@ -357,6 +437,7 @@ public class CampService {
         body.put("summary", summary);
         body.put("sync", syncInfo.summary);
         body.put("camps", rows);
+        body.put("mopUpVillages", mopUpVillages);
         return body;
     }
 

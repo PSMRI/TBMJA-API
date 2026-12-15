@@ -419,7 +419,16 @@ class TbScreeningServiceTest {
                 "height", 160, "weight", 52.5, "systolic", 120, "diastolic", 80, "pregnant", 1, "isPregnant", "Yes",
                 "abha", "12345678901234", "nikshayId", "NK123456", "latitude", 26.1, "longitude", 91.7));
         assertNotNull(reporting().beneficiaryProfile(105100000000031582L));
-        assertNotNull(live().beneficiaryProfile(105100000000031582L));
+        Map<String, Object> p = live().beneficiaryProfile(105100000000031582L);
+        assertNotNull(p);
+        // ids go out as text: 105100000000031582 is past 2^53 and a JSON number loses digits in JavaScript
+        assertTrue(p.get("id") == null || p.get("id") instanceof String, String.valueOf(p.get("id")));
+        if (p.get("household") instanceof List<?> people) {
+            for (Object o : people) {
+                Object id = ((Map<?, ?>) o).get("id");
+                assertTrue(id == null || id instanceof String, String.valueOf(id));
+            }
+        }
     }
 
     @Test
@@ -443,6 +452,210 @@ class TbScreeningServiceTest {
         } catch (PageSupport.ApiError e) {
             assertNotNull(e.getMessage());
         }
+    }
+
+    /** Rows for a person whose tb_suspected.benRegID is blank: only m_beneficiaryregidmapping links the AMRIT id. */
+    private List<Map<String, Object>> amritIdRows(String sql) {
+        Map<String, Object> r = new LinkedHashMap<>();
+        if (sql.contains("regid")) {
+            r.put("BeneficiaryID", 387425841356L);
+            return List.of(r);
+        }
+        if (sql.contains("FROM db_iemr.tb_diagnostic_document") || sql.contains("tbmja_fact_tb_document")) {
+            r.put("id", 1402L);
+            r.put("beneficiary_id", 387425841356L);
+            r.put("document_type", "XRAY_CHEST_ANNOTATED");
+            r.put("content_type", "image/png");
+            r.put("s3_path", "x/1402.png");
+            return List.of(r);
+        }
+        return List.of();
+    }
+
+    private boolean documentQueryUsed(long amritId) {
+        return fake.calls.stream().anyMatch(c -> c.sql().contains("document_type IN") && c.params().containsValue(amritId));
+    }
+
+    @Test
+    void documentsFoundByTheAmritIdWhenBenRegIdIsBlankInSuspected() {
+        fake.rows = this::amritIdRows;
+        Map<String, Object> d = live().documentForBeneficiary(105100000000031582L, 1402L);
+        assertNotNull(d);
+        assertEquals("x/1402.png", d.get("s3_path"));
+        assertTrue(fake.ran("FROM db_identity.m_beneficiaryregidmapping WHERE BenRegId IN"), fake.allSql());
+        assertTrue(documentQueryUsed(387425841356L), fake.allSql());
+    }
+
+    @Test
+    void amritIdsReadTheNightlyCopyWithReporting() {
+        org.mockito.Mockito.when(fake.db.readsReporting()).thenReturn(true);
+        fake.rows = this::amritIdRows;
+        assertNotNull(reporting().documentForBeneficiary(105100000000031582L, 1402L));
+        assertTrue(fake.ran("tbmja_fact_ben_regid WHERE BenRegId IN"), fake.allSql());
+        assertFalse(fake.ran("db_identity.m_beneficiaryregidmapping"), fake.allSql());
+        assertTrue(documentQueryUsed(387425841356L), fake.allSql());
+    }
+
+    @Test
+    void amritIdLookupFailureKeepsTheOtherIds() {
+        fake.rows = sql -> {
+            if (sql.contains("regid")) throw new IllegalStateException("table not built yet");
+            return amritIdRows(sql);
+        };
+        // the copy is missing until the first nightly run after deploy: the profile still uses the other ids
+        assertNotNull(live().documentForBeneficiary(105100000000031582L, 1402L));
+        assertTrue(fake.ran("document_type IN"), fake.allSql());
+        assertFalse(documentQueryUsed(387425841356L), fake.allSql());
+    }
+
+    @Test
+    void documentKeysOfThePersonsImagesInS3() {
+        fake.rows = this::amritIdRows;
+        Map<Long, String> keys = live().documentKeys(105100000000031582L, List.of(1402L));
+        assertEquals(Map.of(1402L, "x/1402.png"), keys);
+        assertTrue(fake.ran("NULLIF(TRIM(s3_path), '') IS NOT NULL"), fake.allSql());
+        assertTrue(documentQueryUsed(387425841356L), fake.allSql());
+        assertTrue(live().documentKeys(0L, List.of(1402L)).isEmpty());
+        assertTrue(live().documentKeys("abc", List.of(1402L)).isEmpty());
+        // only the documents the profile selected are looked up, by id
+        assertTrue(fake.calls.stream().anyMatch(c -> c.sql().contains("WHERE id IN (") && c.params().containsValue(1402L)),
+                fake.allSql());
+        assertFalse(fake.ran("LIMIT 20\""), fake.allSql());
+        fake.calls.clear();
+        assertTrue(live().documentKeys(105100000000031582L, List.of()).isEmpty(), "no documents: nothing to sign");
+        assertTrue(live().documentKeys(105100000000031582L, null).isEmpty());
+        java.util.List<Object> bad = new java.util.ArrayList<>();
+        bad.add(null);
+        bad.add("x");
+        assertTrue(live().documentKeys(105100000000031582L, bad).isEmpty(), "no usable document id");
+        assertFalse(fake.ran("profile.documentKeys") || fake.ran("WHERE id IN ("), fake.allSql());
+    }
+
+    // ------------------------------------------------------------------ weekly: the newest weeks
+
+    @Test
+    void weeklyQueriesKeepTheNewestWeeks() {
+        // 16 weeks back from today can span 17 calendar weeks: an ascending LIMIT would drop the current one
+        reporting().weeklyScreened(new Filters());
+        assertTrue(fake.ran("ORDER BY yw DESC\nLIMIT " + com.iemr.tbmja.support.Limits.WEEKLY_WEEKS), fake.allSql());
+        assertFalse(fake.ran("ORDER BY yw\nLIMIT"), fake.allSql());
+        fake.calls.clear();
+        live().weeklyScreened(new Filters());
+        assertFalse(fake.allSql().replaceAll("\\s+", " ").contains("ORDER BY yw LIMIT"), fake.allSql());
+        assertTrue(fake.allSql().replaceAll("\\s+", " ").contains("ORDER BY yw DESC LIMIT"), fake.allSql());
+    }
+
+    @Test
+    void newestFirstRowsComeBackInWeekOrder() {
+        List<Map<String, Object>> weeks = new ArrayList<>();
+        weeks.add(TbScreeningService.weekRow(new LinkedHashMap<>(Map.of("weekStart", "2026-12-14", "n", 3L))));
+        weeks.add(TbScreeningService.weekRow(new LinkedHashMap<>(Map.of("weekStart", "2026-12-07", "n", 2L))));
+        List<Map<String, Object>> hh = List.of(
+                new LinkedHashMap<>(Map.of("weekStart", "2026-12-15", "n", 4L)),
+                new LinkedHashMap<>(Map.of("weekStart", "2026-11-30", "n", 1L)));
+        List<Map<String, Object>> out = TbScreeningService.withHouseholds(weeks, hh);
+        assertEquals(List.of("2026-11-30", "2026-12-07", "2026-12-14"), out.stream().map(w -> w.get("date")).toList());
+        assertEquals(4L, out.get(2).get("households"), "the newest week keeps both counts");
+        assertEquals(3L, out.get(2).get("screened"));
+    }
+
+    // ------------------------------------------------------------------ documentKeys: the profile's identity
+
+    /** Person found only by its details reg id 555 (BenRegId 83569), whose AMRIT id 947661772876 owns the image. */
+    private List<Map<String, Object>> aliasRows(String sql) {
+        Map<String, Object> r = new LinkedHashMap<>();
+        if (sql.contains("tbmja_fact_ben_map") && sql.contains("m.details_reg_id = :id")) {
+            r.put("BenRegId", 83569L);
+            r.put("BenAccountID", 83569L);
+            r.put("BeneficiaryRegID", 555L);
+            return List.of(r);
+        }
+        if (sql.contains("regid")) {
+            r.put("BeneficiaryID", 947661772876L);
+            return List.of(r);
+        }
+        if (sql.contains("document_type IN")) {
+            r.put("id", 1357L);
+            r.put("s3_path", "x/1357.png");
+            return List.of(r);
+        }
+        return List.of();
+    }
+
+    @Test
+    void documentKeysUseThePersonTheProfileResolves() {
+        fake.rows = this::aliasRows;
+        Map<Long, String> keys = reporting().documentKeys(555L, List.of(1357L));
+        assertEquals(Map.of(1357L, "x/1357.png"), keys);
+        // the AMRIT lookup ran with the resolved BenRegId, not only the alias
+        assertTrue(fake.calls.stream().anyMatch(c -> c.sql().contains("regid") && c.params().containsValue(83569L)), fake.allSql());
+        assertTrue(fake.calls.stream().anyMatch(c -> c.sql().contains("document_type IN") && c.params().containsValue(947661772876L)),
+                fake.allSql());
+    }
+
+    @Test
+    void profileIdsLiveAndFallbacks() {
+        fake.rows = sql -> {
+            Map<String, Object> r = new LinkedHashMap<>();
+            if (sql.contains("i_beneficiarymapping") && sql.contains("kd.BeneficiaryRegID = :id")) {
+                r.put("BenRegId", 83569L);
+                r.put("BenAccountID", 7L);
+                r.put("BeneficiaryRegID", 555L);
+                return List.of(r);
+            }
+            return List.of();
+        };
+        List<Object> ids = live().profileIds(555L);
+        assertTrue(ids.contains(83569L) && ids.contains(7L) && ids.contains(555L), String.valueOf(ids));
+        fake.rows = sql -> List.of();
+        assertEquals(List.of(1L), live().profileIds(1L), "unknown person: just the id");
+        fake.rows = sql -> { throw new IllegalStateException("db down"); };
+        assertEquals(List.of(2L), live().profileIds(2L), "a failed lookup keeps the id");
+    }
+
+    // ------------------------------------------------------------------ households: on the first member only
+
+    @Test
+    void householdsCountEachHouseholdOnItsFirstMember() {
+        reporting().householdBreakdown(place(), true, 0);
+        reporting().weeklyScreened(place());
+        // the nightly first-member table: one member per household, joined on both keys
+        assertTrue(fake.ran("tbmja_fact_household_first hf ON hf.household_id = h.household_id AND hf.ben_reg_id = m.ben_reg_id"),
+                fake.allSql());
+        assertTrue(fake.calls.stream().filter(c -> c.sql().contains("COUNT(DISTINCT h.household_id)"))
+                .allMatch(c -> c.sql().contains("tbmja_fact_household_first")), fake.allSql());
+        assertFalse(fake.ran("NOT EXISTS (SELECT 1 FROM db_reporting.tbmja_fact_household_member"), fake.allSql());
+    }
+
+    @Test
+    void householdsFallBackUntilTheFirstMemberTableIsBuilt() {
+        fake.rows = sql -> {
+            if (sql.contains("tbmja_fact_household_first")) throw new IllegalStateException("Table doesn't exist");
+            return List.of(AnyRow.forSql(sql));
+        };
+        Map<String, Object> out = reporting().householdBreakdown(place(), false, 0);
+        assertNotNull(out.get("total"));
+        // the same rule without the table: no earlier registered member in the household
+        assertTrue(fake.ran("NOT EXISTS (SELECT 1 FROM db_reporting.tbmja_fact_household_member hm"), fake.allSql());
+        assertTrue(fake.ran("m2.created_date < m.created_date OR (m2.created_date = m.created_date AND m2.ben_reg_id < m.ben_reg_id)"),
+                fake.allSql());
+        fake.calls.clear();
+        assertNotNull(reporting().weeklyScreened(place()));
+        assertTrue(fake.ran("NOT EXISTS (SELECT 1 FROM db_reporting.tbmja_fact_household_member hm"), fake.allSql());
+    }
+
+    @Test
+    void liveHouseholdsUseTheFirstMemberRuleToo() {
+        live().householdBreakdown(place(), true, 0);
+        live().weeklyScreened(place());
+        String all = fake.allSql().replaceAll("\\s+", " ");
+        assertTrue(all.contains("NOT EXISTS (SELECT 1 FROM db_identity.i_beneficiarydetails_rmnch rm2"), all);
+        assertTrue(all.contains("mp2.CreatedDate < mp.CreatedDate OR (mp2.CreatedDate = mp.CreatedDate AND mp2.BenRegId < mp.BenRegId)"), all);
+        // summary, detail and weekly households all carry it
+        long withRule = fake.calls.stream().filter(c -> c.sql().contains("COUNT(DISTINCT rm.houseoldId)"))
+                .filter(c -> c.sql().contains("rm2.houseoldId = rm.houseoldId")).count();
+        long total = fake.calls.stream().filter(c -> c.sql().contains("COUNT(DISTINCT rm.houseoldId)")).count();
+        assertTrue(total >= 3 && withRule == total, withRule + "/" + total + " " + fake.allSql());
     }
 
     @Test

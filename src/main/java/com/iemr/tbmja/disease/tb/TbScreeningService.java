@@ -376,6 +376,8 @@ public class TbScreeningService {
     /** The outcome tiles: the sheet's counts, sputum collected, change on the previous period and TB found by type. */
     public Map<String, Object> screeningOutcomes(Filters F) {
         Map<String, Object> current = shapeOutcomes(indicators.counts(F));
+        // households enumerated in the area and period: the same number as /households total
+        current.put("households", Num.l(householdBreakdown(F, false, 0).get("total")));
         Map<String, Object> out = new LinkedHashMap<>(current);
         out.put("sputumCollected", indicators.sputumCollected(F));
         Filters prev = previousPeriod(F, LocalDate.now(Fmt.IST));
@@ -386,7 +388,12 @@ public class TbScreeningService {
                 prev = camps.applyCampFilters(prev);
             }
         }
-        out.put("change", change(current, prev == null ? null : shapeOutcomes(indicators.counts(prev))));
+        Map<String, Object> before = null;
+        if (prev != null) {
+            before = shapeOutcomes(indicators.counts(prev));
+            before.put("households", Num.l(householdBreakdown(prev, false, 0).get("total")));
+        }
+        out.put("change", change(current, before));
         out.put("tbFound", params(
                 "bacteriologicallyConfirmed", current.get("conf"),   // 2.2
                 "rifampicinResistant", current.get("drtb"),          // 4.1 RR/MDR-TB diagnosed
@@ -397,7 +404,7 @@ public class TbScreeningService {
     }
 
     /** The outcome keys compared with the previous period. */
-    static final List<String> CHANGE_KEYS = List.of("screened", "cxr", "presumptive", "tbDetected", "treated");
+    static final List<String> CHANGE_KEYS = List.of("screened", "cxr", "presumptive", "tbDetected", "treated", "households");
 
     /**
      * The same filters over the same number of days just before the range (to empty = up to today). Null with no
@@ -788,7 +795,7 @@ public class TbScreeningService {
         if (fast != null) return fast;
         SqlPart geo = personFilter(F);
         Map<String, Object> empty = params("total", 0L, "days", 0L, "latest", "", "villages", 0L, "teams", 0L, "rows", new ArrayList<>());
-        String hh = "rm.houseoldId IS NOT NULL AND TRIM(CAST(rm.houseoldId AS CHAR)) != ''";
+        String hh = "rm.houseoldId IS NOT NULL AND TRIM(CAST(rm.houseoldId AS CHAR)) != ''" + firstMemberLive();
         try {
             Map<String, Object> sum = first(db.iemr(tpl("""
                     SELECT COUNT(DISTINCT rm.houseoldId) n,
@@ -872,6 +879,56 @@ public class TbScreeningService {
     // ------------------------------------------------------------------ db_reporting breakdowns
 
     /** "FROM fact_ben_map m [extraJoin] WHERE filters AND registration date in period" (params into p). */
+    /**
+     * A household is counted once, on the registration of its first registered member: the row of member m (alias
+     * m, household alias h) counts only when no other registered member of the household was registered before it
+     * (same day: the lower BenRegId first). Over all members, whatever the area and date filters, so a household
+     * falls in the area and period of its first member only. Uses tbmja_fact_household_member's household index.
+     */
+    /**
+     * FROM / WHERE of the registered people with a household, each household on its first member only: by the
+     * nightly tbmja_fact_household_first ({@code firstTable}), else by {@link #firstMemberReporting}.
+     */
+    private String householdFrom(Filters F, boolean firstTable, Map<String, Object> p) {
+        String join = "JOIN " + reporting.table("tbmja_fact_ben_household") + " h ON h.ben_reg_id = m.ben_reg_id";
+        if (firstTable) {
+            return reportingRegFrom(F, join + "\nJOIN " + reporting.table("tbmja_fact_household_first")
+                    + " hf ON hf.household_id = h.household_id AND hf.ben_reg_id = m.ben_reg_id", p);
+        }
+        return reportingRegFrom(F, join, p) + firstMemberReporting();
+    }
+
+    /**
+     * Runs a household query with tbmja_fact_household_first, and again without it when it fails: the table is built
+     * by the nightly run, so it is missing until the first run after this code is deployed.
+     */
+    <T> T withFirstMember(java.util.function.Function<Boolean, T> query) {
+        try {
+            return query.apply(true);
+        } catch (RuntimeException err) {
+            com.iemr.tbmja.support.Log.warn("households.first_member_fallback", com.iemr.tbmja.support.Log.err(err));
+            return query.apply(false);
+        }
+    }
+
+    String firstMemberReporting() {
+        return "\n  AND NOT EXISTS (SELECT 1 FROM " + reporting.table("tbmja_fact_household_member") + " hm\n"
+                + "    JOIN " + reporting.table("tbmja_fact_ben_map") + " m2 ON m2.ben_reg_id = hm.id\n"
+                + "    WHERE hm.houseoldId = h.household_id AND hm.id <> m.ben_reg_id\n"
+                + "      AND (m2.created_date < m.created_date OR (m2.created_date = m.created_date AND m2.ben_reg_id < m.ben_reg_id)))";
+    }
+
+    /** {@link #firstMemberReporting} on the live tables (rmnch alias rm, mapping alias mp). */
+    String firstMemberLive() {
+        return tpl("""
+
+                 AND NOT EXISTS (SELECT 1 FROM ${D}.i_beneficiarydetails_rmnch rm2
+                     JOIN ${D}.i_beneficiarymapping mp2 ON mp2.BenRegId = rm2.BeneficiaryRegID AND mp2.Deleted = 0
+                     WHERE rm2.houseoldId = rm.houseoldId AND (rm2.Deleted = 0 OR rm2.Deleted IS NULL)
+                       AND rm2.BeneficiaryRegID <> mp.BenRegId
+                       AND (mp2.CreatedDate < mp.CreatedDate OR (mp2.CreatedDate = mp.CreatedDate AND mp2.BenRegId < mp.BenRegId)))""");
+    }
+
     private String reportingRegFrom(Filters F, String extraJoin, Map<String, Object> p) {
         return "FROM " + reporting.table("tbmja_fact_ben_map") + " m\n"
                 + extraJoin + "\n"
@@ -996,8 +1053,12 @@ public class TbScreeningService {
 
     /** {@link #computeHouseholdBreakdown} from db_reporting. */
     private Map<String, Object> householdReporting(Filters F, boolean detail, int page) {
+        return withFirstMember(first -> householdReporting(F, detail, page, first));
+    }
+
+    private Map<String, Object> householdReporting(Filters F, boolean detail, int page, boolean firstTable) {
         Map<String, Object> p = new LinkedHashMap<>();
-        String from = reportingRegFrom(F, "JOIN " + reporting.table("tbmja_fact_ben_household") + " h ON h.ben_reg_id = m.ben_reg_id", p);
+        String from = householdFrom(F, firstTable, p);
         Map<String, Object> sum = first(db.iemr("""
                 SELECT COUNT(DISTINCT h.household_id) n,
                        COUNT(DISTINCT DATE(m.created_date)) days,
@@ -1040,10 +1101,10 @@ public class TbScreeningService {
                 + "WHERE s.del0 = 1\n"
                 + "  AND " + when + " >= DATE_SUB(CURDATE(), INTERVAL " + Limits.WEEKLY_WEEKS + " WEEK)\n"
                 + "  " + reporting.mapWhere(F, "m", p) + " " + GeoService.dateSql(byScr ? "s.visit_date" : "m.created_date", F) + "\n"
-                + "GROUP BY YEARWEEK(" + when + ", 1)\nORDER BY yw\nLIMIT " + Limits.WEEKLY_WEEKS;
+                + "GROUP BY YEARWEEK(" + when + ", 1)\nORDER BY yw DESC\nLIMIT " + Limits.WEEKLY_WEEKS;   // newest weeks; withHouseholds sorts
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> r : db.iemr(sql, p)) out.add(weekRow(r));
-        return out;
+        return withHouseholds(out, weeklyHouseholdsReporting(F));
     }
 
     /**
@@ -1062,7 +1123,52 @@ public class TbScreeningService {
                 "date", monday, "screened", Num.l(r.get("n")), "cxr", Num.l(r.get("cxr")),
                 "presumptive", Num.l(r.get("presumptive")),
                 // of the people screened that week: TB detected (2.0 rule) and of them put on treatment (3.0 rule)
-                "tbDetected", Num.l(r.get("tbDetected")), "treated", Num.l(r.get("treated")));
+                "tbDetected", Num.l(r.get("tbDetected")), "treated", Num.l(r.get("treated")),
+                // households enumerated that week (registration week), merged in by withHouseholds
+                "households", Num.l(r.get("households")));
+    }
+
+    /** The Monday of the week holding day d (d itself when it is not a day). */
+    private static String mondayOf(Object day) {
+        String d = Fmt.asDay(day);
+        try {
+            return LocalDate.parse(d).with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY)).toString();
+        } catch (RuntimeException notADay) {
+            return d;
+        }
+    }
+
+    /**
+     * The weeks with households (rows of weekStart, n = households enumerated that week) put in by their Monday; a
+     * week with households and no screening is added with zero counts. Sorted by week, last WEEKLY_WEEKS kept.
+     */
+    static List<Map<String, Object>> withHouseholds(List<Map<String, Object>> weeks, List<Map<String, Object>> hh) {
+        Map<String, Map<String, Object>> byMonday = new java.util.TreeMap<>();
+        for (Map<String, Object> w : weeks) byMonday.put(String.valueOf(w.get("date")), new LinkedHashMap<>(w));
+        for (Map<String, Object> r : hh == null ? List.<Map<String, Object>>of() : hh) {
+            String monday = mondayOf(r.get("weekStart"));
+            Map<String, Object> w = byMonday.get(monday);
+            if (w == null) {
+                w = weekRow(params("weekStart", monday, "n", 0L));
+                byMonday.put(monday, w);
+            }
+            w.put("households", Num.l(w.get("households")) + Num.l(r.get("n")));
+        }
+        List<Map<String, Object>> out = new ArrayList<>(byMonday.values());
+        return out.size() > Limits.WEEKLY_WEEKS ? new ArrayList<>(out.subList(out.size() - Limits.WEEKLY_WEEKS, out.size())) : out;
+    }
+
+    /** Households enumerated per registration week (weekStart, n) from db_reporting, as {@link #householdReporting}. */
+    private List<Map<String, Object>> weeklyHouseholdsReporting(Filters F) {
+        return withFirstMember(first -> weeklyHouseholdsReporting(F, first));
+    }
+
+    private List<Map<String, Object>> weeklyHouseholdsReporting(Filters F, boolean firstTable) {
+        Map<String, Object> p = new LinkedHashMap<>();
+        String from = householdFrom(F, firstTable, p);
+        return db.iemr("SELECT YEARWEEK(m.created_date, 1) yw, MIN(DATE(m.created_date)) weekStart, COUNT(DISTINCT h.household_id) n\n"
+                + from + "\n  AND m.created_date >= DATE_SUB(CURDATE(), INTERVAL " + Limits.WEEKLY_WEEKS + " WEEK)\n"
+                + "GROUP BY YEARWEEK(m.created_date, 1)\nORDER BY yw DESC\nLIMIT " + Limits.WEEKLY_WEEKS, p);   // newest weeks
     }
 
     /** The weeks with partial = true for the one holding today (still in progress). */
@@ -1190,13 +1296,33 @@ public class TbScreeningService {
                              AND COALESCE(s.visit_date, mp.CreatedDate) >= DATE_SUB(CURDATE(), INTERVAL ${weeks} WEEK)
                              ${geoSql}
                            GROUP BY YEARWEEK(COALESCE(s.visit_date, mp.CreatedDate), 1)
-                           ORDER BY yw
+                           ORDER BY yw DESC
                            LIMIT ${weeks}""",
                     "permJoin", permJoin("s.ben_reg_id"), "geoJoin", geo.joinSql(), "weeks", Limits.WEEKLY_WEEKS,
                     "geoSql", geo.sql()), geo.params());
             List<Map<String, Object>> out = new ArrayList<>();
             for (Map<String, Object> r : rows) out.add(weekRow(r));
-            return out;
+            List<Map<String, Object>> hh = db.iemr(tpl("""
+                    SELECT YEARWEEK(mp.CreatedDate, 1) yw,
+                                  MIN(DATE(mp.CreatedDate)) weekStart,
+                                  COUNT(DISTINCT rm.houseoldId) n
+                           FROM ${D}.i_beneficiarymapping mp
+                           INNER JOIN ${D}.i_beneficiaryaddress ad
+                             ON ${ADDR_MP} AND ad.Deleted = 0
+                           ${geoJoin}
+                           LEFT JOIN ${D}.i_beneficiarydetails_rmnch rm
+                             ON rm.BeneficiaryRegID = mp.BenRegId AND (rm.Deleted = 0 OR rm.Deleted IS NULL)
+                           WHERE mp.Deleted = 0
+                             AND mp.BenRegId IS NOT NULL
+                             AND rm.houseoldId IS NOT NULL AND TRIM(CAST(rm.houseoldId AS CHAR)) != ''${first}
+                             AND mp.CreatedDate >= DATE_SUB(CURDATE(), INTERVAL ${weeks} WEEK)
+                             ${geoSql}
+                           GROUP BY YEARWEEK(mp.CreatedDate, 1)
+                           ORDER BY yw DESC
+                           LIMIT ${weeks}""",
+                    "geoJoin", geo.joinSql(), "weeks", Limits.WEEKLY_WEEKS, "geoSql", geo.sql(), "first", firstMemberLive()),
+                    geo.params());
+            return withHouseholds(out, hh);
         } catch (RuntimeException err) {
             throw NativeQueryRepository.failed("weeklyScreened", err);
         }
@@ -2090,7 +2216,21 @@ public class TbScreeningService {
             Object b = r.get("ben_id");
             if (b != null) idSet.add(normId(b));
         }
+        // the AMRIT BeneficiaryID of each BenRegId (m_beneficiaryregidmapping, as the clinical assessment module
+        // links it): MMU-API keys documents, results and forms by it, and tb_suspected.benRegID can be blank
+        List<Map<String, Object>> amrit = NativeQueryRepository.optional("profile.amritIds", () -> db.iemr(
+                "SELECT DISTINCT BeneficiaryID FROM " + regIdSrc() + " WHERE BenRegId IN (" + ph + ") AND BeneficiaryID IS NOT NULL",
+                p), List.of());
+        for (Map<String, Object> r : amrit == null ? List.<Map<String, Object>>of() : amrit) {
+            Object b = r.get("BeneficiaryID");
+            if (b != null) idSet.add(normId(b));
+        }
         return new ArrayList<>(idSet);
+    }
+
+    /** m_beneficiaryregidmapping, or its copy of the ids the profile's documents, results and forms use. */
+    private String regIdSrc() {
+        return db.readsReporting() ? reporting.table("tbmja_fact_ben_regid") : db.identityDb() + ".m_beneficiaryregidmapping";
     }
 
     /**
@@ -2271,6 +2411,86 @@ public class TbScreeningService {
      * An X-ray image of this beneficiary, for the viewer: its S3 key ({@code s3_path}) and content type.
      * Null when the document is not this beneficiary's X-ray image (or does not exist).
      */
+    /**
+     * The S3 key (s3_path) of each X-ray image of the person that is in S3, by document id: the same person and
+     * document rule as {@link #documentForBeneficiary}, so the profile can carry a signed link per image. The keys
+     * stay on the server; they are never sent in a response.
+     */
+    public Map<Long, String> documentKeys(Object benRegId, java.util.Collection<?> documentIds) {
+        double idd = toNumU(benRegId);
+        if (idd == 0 || Double.isNaN(idd)) return Map.of();
+        // the documents the profile already selected, by id: no second newest-20 window that can drift from it
+        List<Object> docIds = new ArrayList<>();
+        for (Object d : documentIds == null ? List.of() : documentIds) {
+            long n = Num.l(d);
+            if (n > 0) docIds.add(n);
+        }
+        if (docIds.isEmpty()) return Map.of();
+        // the ids the profile lists documents for: its resolved person (also when asked by the details reg id)
+        List<Object> ids = withStopTbIds(profileIds(idOut(benRegId)));
+        if (ids.isEmpty()) return Map.of();
+        Map<String, Object> p = new LinkedHashMap<>();
+        String ph = inList(ids, "k", p);
+        String dh = inList(docIds, "dk", p);
+        List<Map<String, Object>> rows = NativeQueryRepository.optional("profile.documentKeys", () -> db.iemr(tpl("""
+                SELECT id, s3_path
+                     FROM ${DOC}
+                     WHERE id IN (${dh}) AND beneficiary_id IN (${ph}) AND document_type IN (${types})
+                       AND (deleted = 0 OR deleted IS NULL) AND NULLIF(TRIM(s3_path), '') IS NOT NULL""",
+                "dh", dh, "ph", ph, "types", XRAY_IMAGE_TYPES, "DOC", tbSrc("tb_diagnostic_document")), p), List.of());
+        Map<Long, String> out = new LinkedHashMap<>();
+        for (Map<String, Object> r : rows == null ? List.<Map<String, Object>>of() : rows) {
+            Object key = r.get("s3_path");
+            if (r.get("id") != null && key != null && !String.valueOf(key).isBlank()) {
+                out.put(Num.l(r.get("id")), String.valueOf(key).trim());
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The person ids {@link #beneficiaryProfile} resolves for {@code id}: the id, the person's BenRegId and account
+     * id, and the details row's registration id, found as the profile finds the person (its mapping row, else the
+     * one whose details row is {@code id}'s), from db_reporting when it is ready, else live. Just {@code id} when
+     * the person is not found or the lookup fails.
+     */
+    List<Object> profileIds(Object id) {
+        Map<String, Object> pid = params("id", id);
+        try {
+            List<Object> fast = reporting.attempt("profile.ids", () -> {
+                String person = "SELECT m.ben_reg_id BenRegId, m.ben_account_id BenAccountID, m.details_reg_id BeneficiaryRegID\n"
+                        + "FROM " + reporting.table("tbmja_fact_ben_map") + " m\nWHERE m.details_id IS NOT NULL AND ";
+                Map<String, Object> row = first(db.iemr(person + "m.ben_reg_id = :id ORDER BY m.id LIMIT 1", pid));
+                if (row == null) row = first(db.iemr(person + "m.details_reg_id = :id ORDER BY m.id LIMIT 1", pid));
+                return idsOf(id, row);
+            });
+            if (fast != null) return fast;
+            String card = tpl("""
+                    SELECT m.BenRegId, m.BenAccountID, d.BeneficiaryRegID
+                           FROM ${D}.i_beneficiarymapping m
+                           INNER JOIN ${D}.i_beneficiarydetails d
+                             ON ${DET_M} AND d.Deleted = 0
+                           WHERE m.Deleted = 0""");
+            Map<String, Object> row = cs(first(db.identity(card + " AND m.BenRegId = :id LIMIT 1", pid)));
+            if (row == null) {
+                row = cs(first(db.identity(card + tpl("""
+                         AND m.BenDetailsId IN (SELECT kd.BeneficiaryDetailsId FROM ${D}.i_beneficiarydetails kd
+                                                WHERE kd.BeneficiaryRegID = :id)
+                         AND d.BeneficiaryRegID = :id
+                       LIMIT 1"""), pid)));
+            }
+            return idsOf(id, row);
+        } catch (RuntimeException err) {
+            com.iemr.tbmja.support.Log.warn("profile.ids_failed", com.iemr.tbmja.support.Log.err(err));
+            return List.of(id);
+        }
+    }
+
+    private static List<Object> idsOf(Object id, Map<String, Object> row) {
+        if (row == null) return List.of(id);
+        return positiveUnique(Arrays.asList(id, row.get("BenRegId"), row.get("BenAccountID"), row.get("BeneficiaryRegID")));
+    }
+
     public Map<String, Object> documentForBeneficiary(Object benRegId, long documentId) {
         double idd = toNumU(benRegId);
         if (idd == 0 || Double.isNaN(idd) || documentId <= 0) return null;
@@ -2603,6 +2823,16 @@ public class TbScreeningService {
      * digit string): ids such as 105100000000031582 are past 2^53, where a double rounds them
      * (to 105100000000031584), so a lookup by the rounded value finds nobody. Anything else as numOut(Number(v)).
      */
+    /**
+     * A person id as text for the response: ids such as 105100000000031582 are past 2^53, so as a JSON number
+     * JavaScript rounds their last digits. Null stays null.
+     */
+    static String idText(Object v) {
+        if (v == null) return null;
+        Object id = idOut(v);
+        return id == null ? null : String.valueOf(id);
+    }
+
     static Object idOut(Object v) {
         if (v instanceof Long || v instanceof Integer || v instanceof Short || v instanceof Byte) {
             return ((Number) v).longValue();
@@ -2749,7 +2979,7 @@ public class TbScreeningService {
             Object sex = sexLabel(r.get("Gender"));
             String ageTxt = joinTruthy(" · ", age != null && Double.isFinite(age) ? numStr(age) + " yrs" : null, sex);
             outPeople.add(params(
-                    "id", pid,
+                    "id", idText(pid),
                     "name", textOr(Fmt.maskName(joinTruthy(" ", r.get("FirstName"), r.get("LastName"))), "—"),
                     "rel", textOr(r.get("rel"), "—"),
                     "age", ageTxt.isEmpty() ? "Not recorded" : ageTxt,
@@ -3279,7 +3509,7 @@ public class TbScreeningService {
         Map<String, Object> hh = p.household();
 
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("id", id);
+        out.put("id", idText(id));
         out.put("name", name);
         out.put("sub", joinTruthy(" · ", id, village));
         out.put("status", status);

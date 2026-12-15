@@ -39,7 +39,8 @@ public class DocumentLinkSigner {
 
 	public DocumentLinkSigner(S3Presigner presigner, @Value("${diagnostic.documents.s3.bucket:}") String bucket) {
 		this.presigner = presigner;
-		this.bucket = bucket;
+		// trimmed as DocumentStoreService trims it, so streamed images and signed links use the same bucket
+		this.bucket = bucket == null ? "" : bucket.trim();
 	}
 
 	/** True when a bucket is set; otherwise no link can be made. */

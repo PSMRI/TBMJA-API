@@ -568,10 +568,18 @@ public class TbIndicatorService {
      * people screened / people registered in the village x 100. A village with nobody registered is not counted.
      */
     public long mopUpVillages(Filters F, java.util.Set<Integer> villages, int threshold) {
-        if (villages == null || villages.isEmpty()) return 0;
+        return mopUpVillageList(F, villages, threshold).size();
+    }
+
+    /**
+     * {@link #mopUpVillages} as a list, one row per village (lowest coverage first): villageId, villageName,
+     * enumerated (people registered in the village), screened, coverage, from the village breakdown.
+     */
+    public List<Map<String, Object>> mopUpVillageList(Filters F, java.util.Set<Integer> villages, int threshold) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        if (villages == null || villages.isEmpty()) return out;
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> rows = (List<Map<String, Object>>) breakdown(F, "village").get("rows");
-        long n = 0;
         for (Map<String, Object> r : rows) {
             Object cov = r.get("coverage");
             if (cov == null) continue;
@@ -581,9 +589,17 @@ public class TbIndicatorService {
             } catch (NumberFormatException e) {
                 continue;
             }
-            if (villages.contains(id) && Num.d(cov) < threshold) n++;
+            if (!villages.contains(id) || Num.d(cov) >= threshold) continue;
+            Map<String, Object> v = new LinkedHashMap<>();
+            v.put("villageId", id);
+            v.put("villageName", r.get("name"));
+            v.put("enumerated", Num.l(r.get("enumerated")));
+            v.put("screened", Num.l(r.get("screened")));
+            v.put("coverage", cov);
+            out.add(v);
         }
-        return n;
+        out.sort((a, b) -> Double.compare(Num.d(a.get("coverage")), Num.d(b.get("coverage"))));
+        return out;
     }
 
     /**
