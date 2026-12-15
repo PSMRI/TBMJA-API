@@ -41,10 +41,10 @@ This microservice is built on Java, Spring Boot and MySQL.
    mvn clean install -DENV_VAR=local
    mvn spring-boot:run -DENV_VAR=local
    ```
-3. Check the API:
-   - Health: `GET http://localhost:8095/health`
-   - Version: `GET http://localhost:8095/version`
-   - Swagger UI: `http://localhost:8095/swagger-ui.html`
+3. The API runs on local dev port **8098** (`server.port` in the properties file). Check it:
+   - Health: `GET http://localhost:8098/health`
+   - Version: `GET http://localhost:8098/version`
+   - Swagger UI: `http://localhost:8098/swagger-ui.html`
 
 The build appends `src/main/environment/common_<ENV_VAR>.properties` to `application.properties`.
 Available environments: `example`, `local`, `ci` (values from build-time environment variables) and `docker`
