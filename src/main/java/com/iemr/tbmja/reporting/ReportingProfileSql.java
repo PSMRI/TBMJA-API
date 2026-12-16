@@ -1,5 +1,7 @@
 package com.iemr.tbmja.reporting;
 
+import com.iemr.tbmja.support.Limits;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -29,7 +31,7 @@ final class ReportingProfileSql {
     /** The derived tables, swapped with the rest. */
     static final List<String> NAMES = List.of("tbmja_fact_ben_profile", "tbmja_fact_tb_suspected", "tbmja_fact_tb_document",
             "tbmja_fact_tb_result", "tbmja_fact_form_answer", "tbmja_fact_household_member", "tbmja_dim_household",
-            "tbmja_fact_ben_regid", "tbmja_fact_household_first");
+            "tbmja_fact_ben_regid", "tbmja_fact_household_first", "tbmja_agg_household_day", "tbmja_agg_screen_week");
 
     /** DROP old copies, CREATE the empty {@code _new} copy, its keys, and the live table on the first run. */
     static List<String> prepare(String R, Derived d) {
@@ -287,6 +289,75 @@ final class ReportingProfileSql {
                 List.of("ADD PRIMARY KEY (household_id)", "ADD KEY ix_hhfirst_ben (ben_reg_id)"),
                 List.of(new ReportingEtlSql.Step("tbmja_fact_household_first",
                         "INSERT INTO " + R + ".tbmja_fact_household_first_new\n" + first))));
+
+        // households summed instead of counted (TbScreeningService.householdAgg): each household once, on its first
+        // member's registration day, area, van set and team, the same people as Reporting.mapWhere (no Assam;
+        // tbmja_stg_ben_agg holds one row per person). A household falls in one group, so a SUM is its distinct count.
+        String hhDay = "SELECT g.day, g.state_id, g.district_id, g.tu_id, g.facility_id, g.village_id, g.vanset_id,\n"
+                + "       g.perm_state, g.perm_district, g.perm_sub_district, m.perm_village, g.team_van_id, g.team_name,\n"
+                + "       COUNT(*) households\n"
+                + "FROM " + R + ".tbmja_fact_household_first_new hf\n"
+                + "JOIN " + R + ".tbmja_stg_ben_agg g ON g.ben_reg_id = hf.ben_reg_id\n"
+                + "JOIN " + R + ".tbmja_fact_ben_map_new m ON m.ben_reg_id = hf.ben_reg_id\n"
+                + "GROUP BY g.day, g.state_id, g.district_id, g.tu_id, g.facility_id, g.village_id, g.vanset_id,\n"
+                + "         g.perm_state, g.perm_district, g.perm_sub_district, m.perm_village, g.team_van_id, g.team_name";
+        out.add(new Derived("tbmja_agg_household_day", hhDay, List.of("ADD KEY ix_hhday_day (day)"),
+                List.of(new ReportingEtlSql.Step("tbmja_agg_household_day",
+                        "INSERT INTO " + R + ".tbmja_agg_household_day_new\n" + hhDay))));
+
+        out.add(new Derived("tbmja_agg_screen_week", screenWeek(R), List.of("ADD KEY ix_scrweek_day (basis, day)"),
+                List.of(new ReportingEtlSql.Step("tbmja_agg_screen_week",
+                        "INSERT INTO " + R + ".tbmja_agg_screen_week_new\n" + screenWeek(R)))));
         return out;
+    }
+
+    /**
+     * The weekly chart summed instead of counted (TbScreeningService.weeklyAgg): one row per person and day of the
+     * live (del0) screening rows, for each way the chart dates a week ({@code basis}):
+     * <ul>
+     *   <li>D (no dateBasis): week of the visit, else of the registration; the period is on the registration (reg_day);</li>
+     *   <li>S (dateBasis=screening): week and period on the visit;</li>
+     *   <li>R (dateBasis=registration): week and period on the registration, one row per person.</li>
+     * </ul>
+     * prev_in_week is the person's previous day in the same week, prev_sym their previous symptomatic day in it: a
+     * person counts once in a week, on the row whose day is in the range and whose previous day is before its start.
+     * Only the weeks the chart can still show are kept (the chart's last weeks, one more for a later day, one more so
+     * each kept week is whole before its previous days are taken).
+     */
+    static String screenWeek(String R) {
+        String g = R + ".tbmja_stg_ben_agg g ON g.ben_reg_id = sc.ben_reg_id";
+        String sc = R + ".tbmja_fact_tb_screen_new sc";
+        String kept = "DATE_SUB(CURDATE(), INTERVAL " + (Limits.WEEKLY_WEEKS + 1) + " WEEK)";
+        String read = "DATE_SUB(CURDATE(), INTERVAL " + (Limits.WEEKLY_WEEKS + 2) + " WEEK)";
+        String week = "PARTITION BY x.basis, x.ben_reg_id, YEARWEEK(x.day, 1) ORDER BY x.day";
+        return "SELECT y.basis, g.state_id, g.district_id, g.tu_id, g.facility_id, g.village_id, g.vanset_id,\n"
+                + "       g.cxr, g.xpres, g.pos, g.tx, y.sym, y.day, y.prev_in_week, y.prev_sym,\n"
+                + "       CASE WHEN y.basis = 'D' THEN g.day END reg_day, COUNT(*) people\n"
+                + "FROM (\n"
+                + "  SELECT x.basis, x.ben_reg_id, x.day, x.sym,\n"
+                + "         LAG(x.day) OVER (" + week + ") prev_in_week,\n"
+                + "         MAX(CASE WHEN x.sym = 1 THEN x.day END) OVER (" + week
+                + " ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) prev_sym\n"
+                + "  FROM (\n"
+                + "    SELECT 'D' basis, sc.ben_reg_id, COALESCE(DATE(sc.visit_date), g.day) day, MAX(sc.sym_yes) sym\n"
+                + "    FROM " + sc + " JOIN " + g + "\n"
+                + "    WHERE sc.del0 = 1 AND COALESCE(DATE(sc.visit_date), g.day) >= " + read + "\n"
+                + "    GROUP BY sc.ben_reg_id, COALESCE(DATE(sc.visit_date), g.day)\n"
+                + "    UNION ALL\n"
+                + "    SELECT 'S', sc.ben_reg_id, DATE(sc.visit_date), MAX(sc.sym_yes)\n"
+                + "    FROM " + sc + " JOIN " + g + "\n"
+                + "    WHERE sc.del0 = 1 AND sc.visit_date >= " + read + "\n"
+                + "    GROUP BY sc.ben_reg_id, DATE(sc.visit_date)\n"
+                + "    UNION ALL\n"
+                + "    SELECT 'R', sc.ben_reg_id, g.day, MAX(sc.sym_yes)\n"
+                + "    FROM " + sc + " JOIN " + g + "\n"
+                + "    WHERE sc.del0 = 1 AND g.day >= " + read + "\n"
+                + "    GROUP BY sc.ben_reg_id, g.day\n"
+                + "  ) x\n"
+                + ") y\n"
+                + "JOIN " + g.replace("sc.ben_reg_id", "y.ben_reg_id") + "\n"
+                + "WHERE y.day >= " + kept + "\n"
+                + "GROUP BY y.basis, g.state_id, g.district_id, g.tu_id, g.facility_id, g.village_id, g.vanset_id,\n"
+                + "         g.cxr, g.xpres, g.pos, g.tx, y.sym, y.day, y.prev_in_week, y.prev_sym, reg_day";
     }
 }

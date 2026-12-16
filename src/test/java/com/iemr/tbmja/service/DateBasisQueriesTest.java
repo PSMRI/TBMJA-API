@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
@@ -96,8 +97,30 @@ class DateBasisQueriesTest {
 
     // ------------------------------------------------------------------ screening service
 
+    /** The weekly agg table's rows of a basis were read (R registration, S screening, D none). */
+    private boolean aggBasis(String basis) {
+        return fake.calls.stream().anyMatch(c -> c.sql().contains("tbmja_agg_screen_week") && basis.equals(c.params().get("wbasis")));
+    }
+
+    /** The nightly weekly agg table not built yet: the per-person query runs. */
+    private void noWeeklyAgg() {
+        fake.rows = sql -> {
+            if (sql.contains("tbmja_agg_screen_week")) throw new IllegalStateException("Table doesn't exist");
+            return List.of(com.iemr.tbmja.testsupport.FakeDb.AnyRow.forSql(sql));
+        };
+    }
+
     @Test
     void weeklyFollowsTheChosenDate() {
+        screening().weeklyScreened(by("registration"));
+        assertTrue(aggBasis("R"), fake.allSql());
+        fake.calls.clear();
+        screening().weeklyScreened(by("screening"));
+        assertTrue(aggBasis("S"), fake.allSql());
+        assertTrue(fake.ran("a.day >= :from"), fake.allSql());
+        // the per-person query, until the agg table is built
+        noWeeklyAgg();
+        fake.calls.clear();
         screening().weeklyScreened(by("registration"));
         assertTrue(fake.ran("YEARWEEK(m.created_date, 1)"), fake.allSql());
         fake.calls.clear();
@@ -108,6 +131,11 @@ class DateBasisQueriesTest {
 
     @Test
     void weeklyWithoutDateBasisIsUnchanged() {
+        screening().weeklyScreened(by(""));
+        assertTrue(aggBasis("D"), fake.allSql());
+        assertTrue(fake.ran("a.reg_day >= :from"), fake.allSql());
+        noWeeklyAgg();
+        fake.calls.clear();
         screening().weeklyScreened(by(""));
         assertTrue(fake.ran("YEARWEEK(COALESCE(s.visit_date, m.created_date), 1)"), fake.allSql());
     }

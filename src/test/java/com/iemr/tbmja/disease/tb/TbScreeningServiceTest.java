@@ -615,8 +615,128 @@ class TbScreeningServiceTest {
 
     // ------------------------------------------------------------------ households: on the first member only
 
+    /** The nightly agg tables not built yet (first run after deploy): their queries fail. */
+    private void noAggTables() {
+        fake.rows = sql -> {
+            if (sql.contains("tbmja_agg_household_day") || sql.contains("tbmja_agg_screen_week")) {
+                throw new IllegalStateException("Table doesn't exist");
+            }
+            return List.of(AnyRow.forSql(sql));
+        };
+    }
+
+    // ------------------------------------------------------------------ households / weekly: the nightly agg tables
+
+    @Test
+    void householdsAreSummedFromTheAggTable() {
+        fake.rows = sql -> {
+            Map<String, Object> r = new LinkedHashMap<>();
+            if (sql.contains("SUM(a.households), 0) n")) {
+                r.put("n", 12L);
+                r.put("days", 3L);
+                r.put("latest", "2026-11-30");
+                r.put("villages", 4L);
+                r.put("teams", 2L);
+            } else if (sql.contains("COUNT(*) AS total")) {
+                r.put("total", 1L);
+            } else {
+                r.put("d", "2026-11-30");
+                r.put("village", "V1");
+                r.put("n", 12L);
+            }
+            return List.of(r);
+        };
+        Map<String, Object> out = reporting().householdBreakdown(place(), true, 0);
+        assertEquals(12L, out.get("total"));
+        assertEquals(3L, out.get("days"));
+        assertEquals("2026-11-30", out.get("latest"));
+        assertEquals(4L, out.get("villages"));
+        assertEquals(2L, out.get("teams"));
+        assertEquals("V1", ((List<Map<String, Object>>) out.get("rows")).get(0).get("village"));
+        String all = fake.allSql();
+        assertTrue(all.contains("FROM db_reporting.tbmja_agg_household_day a"), all);
+        assertTrue(all.contains("a.village_id = :village"), all);
+        assertTrue(all.contains("a.day >= :from") && all.contains("a.day < DATE_ADD(:to, INTERVAL 1 DAY)"), all);
+        assertTrue(all.contains("GROUP BY a.day, a.perm_state, a.perm_district, a.perm_sub_district, a.perm_village, a.team_name"), all);
+        assertFalse(all.contains("COUNT(DISTINCT h.household_id)"), "the per-person query is not run: " + all);
+    }
+
+    @Test
+    void campWindowsKeepThePerPersonHouseholdsAndWeekly() {
+        Filters f = place();
+        f.campWindows = List.of();
+        reporting().householdBreakdown(f, false, 0);
+        reporting().weeklyScreened(f);
+        assertFalse(fake.ran("tbmja_agg_household_day") || fake.ran("tbmja_agg_screen_week"), fake.allSql());
+        assertTrue(fake.ran("COUNT(DISTINCT h.household_id)"), fake.allSql());
+    }
+
+    @Test
+    void weeklyIsSummedFromTheAggTablePerDateBasis() {
+        fake.rows = sql -> {
+            Map<String, Object> r = new LinkedHashMap<>();
+            if (sql.contains("tbmja_agg_screen_week")) {
+                r.put("weekStart", "2026-11-25");
+                r.put("n", 9L);
+                r.put("cxr", 4L);
+                r.put("presumptive", 5L);
+                r.put("tbDetected", 2L);
+                r.put("treated", 1L);
+            } else {
+                r.put("weekStart", "2026-11-24");
+                r.put("n", 3L);
+            }
+            return List.of(r);
+        };
+        List<Map<String, Object>> out = reporting().weeklyScreened(place());
+        assertEquals(1, out.size(), "screening and households of one week merge: " + out);
+        Map<String, Object> wk = out.get(0);
+        assertEquals("2026-11-23", wk.get("date"));
+        assertEquals(9L, com.iemr.tbmja.support.Num.l(wk.get("screened")));
+        assertEquals(4L, com.iemr.tbmja.support.Num.l(wk.get("cxr")));
+        assertEquals(5L, com.iemr.tbmja.support.Num.l(wk.get("presumptive")));
+        assertEquals(2L, com.iemr.tbmja.support.Num.l(wk.get("tbDetected")));
+        assertEquals(1L, com.iemr.tbmja.support.Num.l(wk.get("treated")));
+        assertEquals(3L, com.iemr.tbmja.support.Num.l(wk.get("households")));
+        assertTrue(fake.calls.stream().anyMatch(c -> c.sql().contains("tbmja_agg_screen_week") && "D".equals(c.params().get("wbasis"))),
+                fake.allSql());
+        // no dateBasis: period on the registration day, first-in-week from the chart's first day
+        assertTrue(fake.ran("a.reg_day >= :from"), fake.allSql());
+        assertTrue(fake.ran("a.prev_in_week IS NULL OR a.prev_in_week < DATE_SUB(CURDATE(), INTERVAL "
+                + com.iemr.tbmja.support.Limits.WEEKLY_WEEKS + " WEEK))"), fake.allSql());
+        assertTrue(fake.ran("FROM db_reporting.tbmja_agg_household_day a"), fake.allSql());
+        assertFalse(fake.ran("COUNT(DISTINCT m.ben_reg_id)"), fake.allSql());
+
+        fake.calls.clear();
+        Filters scr = place();
+        scr.dateBasis = Filters.SCREENING;
+        reporting().weeklyScreened(scr);
+        assertTrue(fake.calls.stream().anyMatch(c -> "S".equals(c.params().get("wbasis"))), fake.allSql());
+        // a week starting before from: the person's first day in it on or after from counts
+        assertTrue(fake.ran("OR a.prev_in_week < :from)") && fake.ran("OR a.prev_sym < :from)"), fake.allSql());
+        assertTrue(fake.ran("a.day >= :from"), fake.allSql());
+
+        fake.calls.clear();
+        Filters reg = place();
+        reg.dateBasis = Filters.REGISTRATION;
+        reporting().weeklyScreened(reg);
+        assertTrue(fake.calls.stream().anyMatch(c -> "R".equals(c.params().get("wbasis"))), fake.allSql());
+        assertFalse(fake.ran("a.prev_in_week < :from"), fake.allSql());
+    }
+
+    @Test
+    void householdsAndWeeklyFallBackUntilTheAggTablesAreBuilt() {
+        noAggTables();
+        assertNotNull(reporting().householdBreakdown(place(), true, 0).get("total"));
+        assertTrue(fake.ran("COUNT(DISTINCT h.household_id)"), fake.allSql());
+        fake.calls.clear();
+        assertFalse(reporting().weeklyScreened(place()).isEmpty());
+        assertTrue(fake.ran("COUNT(DISTINCT m.ben_reg_id)"), fake.allSql());
+    }
+
     @Test
     void householdsCountEachHouseholdOnItsFirstMember() {
+        noAggTables();
         reporting().householdBreakdown(place(), true, 0);
         reporting().weeklyScreened(place());
         // the nightly first-member table: one member per household, joined on both keys
@@ -630,7 +750,10 @@ class TbScreeningServiceTest {
     @Test
     void householdsFallBackUntilTheFirstMemberTableIsBuilt() {
         fake.rows = sql -> {
-            if (sql.contains("tbmja_fact_household_first")) throw new IllegalStateException("Table doesn't exist");
+            if (sql.contains("tbmja_fact_household_first") || sql.contains("tbmja_agg_household_day")
+                    || sql.contains("tbmja_agg_screen_week")) {
+                throw new IllegalStateException("Table doesn't exist");
+            }
             return List.of(AnyRow.forSql(sql));
         };
         Map<String, Object> out = reporting().householdBreakdown(place(), false, 0);

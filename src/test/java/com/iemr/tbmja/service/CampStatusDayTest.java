@@ -81,6 +81,30 @@ class CampStatusDayTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void theCampListIsPagedButItsSummaryCountsEveryCamp() {
+        fake.reportingAsOf = "2026-12-10 02:00:00";
+        fake.rows = sql -> {
+            if (!sql.contains("tbmja_agg_camp_day")) return List.of(AnyRow.forSql(sql));
+            List<Map<String, Object>> out = new java.util.ArrayList<>();
+            for (int van = 11; van <= 13; van++) {
+                out.add(new AnyRow("van", van, "state", 5, "district", 151, "tu", 1352, "facility", 88, "village", 4000 + van,
+                        "firstDay", "2026-12-01", "lastDay", "2026-12-05", "days", 3, "people", 10, "syncedAt", "2026-12-05 20:00:00"));
+            }
+            return out;
+        };
+        Map<String, Object> body = camps(fake.reporting()).campList(dated(), null, null, 85,
+                com.iemr.tbmja.support.Pager.of("2", "2"));
+        assertEquals(1, ((List<?>) body.get("camps")).size(), "page 2 of 3 camps, 2 a page");
+        assertEquals(3L, ((Map<String, Object>) body.get("summary")).get("total"));
+        Map<String, Object> paging = (Map<String, Object>) body.get("paging");
+        assertEquals(3L, paging.get("total"));
+        assertEquals(2L, paging.get("pages"));
+        assertEquals(false, paging.get("hasMore"));
+        assertNull(camps(fake.reporting()).campList(dated()).get("paging"), "no pager: every camp, as before");
+    }
+
+    @Test
     void theLiveTablesUseToday() {
         assertEquals(NOW.toLocalDate(), camps(Reporting.off()).statusDay());
     }

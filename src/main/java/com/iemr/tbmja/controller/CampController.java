@@ -37,12 +37,14 @@ public class CampController extends BaseApiController {
     public ResponseEntity<Object> list(HttpServletRequest req) {
         return respond(req, () -> {
             Filters F = filters(req);
+            // camps is paged: page 1-based, pageSize 1-500, default the first 50 (summary counts every camp)
+            com.iemr.tbmja.support.Pager pager = com.iemr.tbmja.support.Pager.of(param(req, "page"), param(req, "pageSize"));
             // mop-up: camp villages whose coverage (default programme) is below app.camps.mop-up-threshold.
             // Coverage ignores the camp-status limit (the list is status-independent), keeping area, team and dates.
             Filters coverageF = mopUpFilters(F);
             return com.iemr.tbmja.web.Explanation.attach(
                     camps.campList(F, (villages, t) -> diseases.get(null).mopUpVillages(coverageF, villages, t),
-                            (villages, t) -> diseases.get(null).mopUpVillageList(coverageF, villages, t), mopUpThreshold),
+                            (villages, t) -> diseases.get(null).mopUpVillageList(coverageF, villages, t), mopUpThreshold, pager),
                     com.iemr.tbmja.service.GeoExplanations.camps());
         });
     }

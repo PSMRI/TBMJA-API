@@ -112,7 +112,34 @@ public class BeneficiaryController extends BaseApiController {
     private ResponseEntity<Object> listView(HttpServletRequest req, String disease) {
         String format = com.iemr.tbmja.web.Export.format(param(req, "format"));
         if (format != null) return respond(req, () -> exportList(req, disease, format));
-        return respond(req, () -> diseases.get(disease).beneficiaryListView(filters(req), page(req)));
+        return respond(req, () -> {
+            int page = page(req);
+            return diseases.get(disease).beneficiaryListView(filters(req), page, listPageSize(param(req, "pageSize"), page));
+        });
+    }
+
+    /** Most rows one list page may hold (pageSize). */
+    static final int MAX_LIST_PAGE_SIZE = 100;
+    /** Deepest row a list page may start at: further on, narrow the filters, search, or export. */
+    static final int MAX_LIST_OFFSET = 10_000;
+
+    /**
+     * pageSize of a list page: 1 to {@link #MAX_LIST_PAGE_SIZE}, default {@link com.iemr.tbmja.support.Limits#BENEFICIARIES};
+     * 400 bad-page-size otherwise, and 400 page-too-deep when the page (0-based) starts past {@link #MAX_LIST_OFFSET}
+     * rows, since each deeper page makes MySQL read and skip every row before it.
+     */
+    static int listPageSize(String pageSize, int page) {
+        int size;
+        if (pageSize == null || pageSize.isBlank()) {
+            size = com.iemr.tbmja.support.Limits.BENEFICIARIES;
+        } else if (pageSize.trim().matches("\\d{1,4}")) {
+            size = Integer.parseInt(pageSize.trim());
+        } else {
+            throw new PageSupport.ApiError(400, "bad-page-size");
+        }
+        if (size < 1 || size > MAX_LIST_PAGE_SIZE) throw new PageSupport.ApiError(400, "bad-page-size");
+        if ((long) Math.max(0, page) * size > MAX_LIST_OFFSET) throw new PageSupport.ApiError(400, "page-too-deep");
+        return size;
     }
 
     /** Most beneficiaries one export may hold (DB-10). */
