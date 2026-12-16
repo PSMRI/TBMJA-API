@@ -245,6 +245,19 @@ public class TbIndicatorService {
     Map<String, Object> enumerated(Filters F, List<String> months) {
         Map<String, Object> got = cache.filterMap("tb:indicators:enumerated", F, () -> reporting.attempt("tb.enumerated", () -> {
             Map<String, Object> params = new LinkedHashMap<>();
+            String where = reporting.areaWhere(F, "a", params);
+            if (where != null) {
+                // the same people summed from tbmja_agg_reg_area (sex, age on registration, registration day)
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("rows", db.iemr("SELECT a.sex sex, a.r_age age, DATE_FORMAT(a.day, '%Y-%m') month,\n"
+                        + "       COALESCE(SUM(a.people), 0) enumerated,\n"
+                        + "       COALESCE(SUM(CASE WHEN a.reached = 1 THEN a.people END), 0) screened\n"
+                        + "FROM " + reporting.table("tbmja_agg_reg_area") + " a\n"
+                        + "WHERE 1 = 1 " + where + " " + GeoService.dateSql("a.day", F) + "\n"
+                        + "GROUP BY 1, 2, 3", params));
+                return m;
+            }
+            params.clear();
             String g = "UPPER(IFNULL(m.gender, ''))";
             String sql = "SELECT CASE WHEN " + g + " LIKE 'M%' THEN 'M' WHEN " + g + " LIKE 'F%' THEN 'F' WHEN " + g
                     + " LIKE 'T%' THEN 'T' ELSE 'U' END sex,\n"
@@ -315,7 +328,12 @@ public class TbIndicatorService {
     Map<String, Object> sputumCollectedMonthly(Filters F, List<String> months) {
         Map<String, Object> got = cache.filterMap("tb:sputumCollected:monthly", F, () -> reporting.attempt("tb.sputumCollected.monthly", () -> {
             Map<String, Object> params = new LinkedHashMap<>();
-            String sql = sputumReportingSql(F, params)
+            PersonDayRows pd = personDayRows(F, params);
+            String sql = pd != null
+                    ? "SELECT " + pd.month() + " month, COALESCE(SUM(a.people), 0) n\n" + pd.from() + " AND a.sputc = 1\nGROUP BY 1"
+                    : null;
+            if (sql == null) params.clear();
+            if (sql == null) sql = sputumReportingSql(F, params)
                     .replace("SELECT COUNT(*) n\n", "SELECT DATE_FORMAT(p.visit, '%Y-%m') month, COUNT(*) n\n")
                     .replace("  SELECT sc.ben_reg_id ben\n", "  SELECT sc.ben_reg_id ben, " + (Reporting.byRegistration(F)
                             ? "(SELECT MIN(rm.created_date) FROM " + reporting.table("tbmja_fact_ben_map") + " rm WHERE rm.ben_reg_id = sc.ben_reg_id)"
@@ -411,6 +429,9 @@ public class TbIndicatorService {
         Map<String, Object> wrapped = cache.filterMap("tb:breakdown:" + level.key(), F, () -> {
             List<Map<String, Object>> fast = reporting.attempt("tb.breakdown", () -> {
                 Map<String, Object> params = new LinkedHashMap<>();
+                String agg = areaAggSql(F, level, params);
+                if (agg != null) return db.iemr(agg, params);
+                params.clear();
                 return db.iemr(areaReportingSql(F, level, params), params);
             });
             List<Map<String, Object>> rows = fast != null ? fast : NativeQueryRepository.checked("tb.breakdown", () -> {
@@ -492,6 +513,65 @@ public class TbIndicatorService {
             }
         }
         return out;
+    }
+
+    /**
+     * {@link #areaReportingSql}'s columns after enumerated, each as its condition on tbmja_agg_area_screen (the
+     * {@link #AGG} form: "a person with a day of kind k in the period") and on tbmja_agg_area_reg (by registration
+     * date: screening on any date, any_scr, as p.ben IS NOT NULL).
+     */
+    record AreaSum(String key, String screenDay, String byReg) { }
+
+    static final List<AreaSum> AREA_AGG = List.of(
+            new AreaSum("screened", "a.kind = 4", "a.sym = 1 OR a.asym = 1"),
+            new AreaSum("presumptive", "(a.kind = 0 AND a.xpres = 1) OR (a.kind = 1 AND a.xpres = 0)",
+                    "a.any_scr = 1 AND (a.sym = 1 OR a.xpres = 1)"),
+            new AreaSum("detected", "a.kind = 0 AND a.pos = 1", "a.any_scr = 1 AND a.pos = 1"),
+            new AreaSum("treated", "a.kind = 0 AND a.pos = 1 AND a.tx = 1", "a.any_scr = 1 AND a.pos = 1 AND a.tx = 1"),
+            new AreaSum("cxrDone", "a.kind = 0 AND a.cxr = 1", "a.any_scr = 1 AND a.cxr = 1"),
+            new AreaSum("abnormalCxr", "a.kind = 0 AND a.xabn = 1", "a.any_scr = 1 AND a.xabn = 1"),
+            new AreaSum("sputum", "a.kind = 0 AND a.sputc = 1", "a.any_scr = 1 AND a.sputc = 1"),
+            new AreaSum("naatTested", "a.kind = 0 AND a.tested = 1", "a.any_scr = 1 AND a.tested = 1"));
+
+    /**
+     * {@link #areaReportingSql} as sums over the nightly area tables (Reporting.areaWhere); null when F needs the
+     * per-person query. Enumerated: the people of tbmja_agg_area_reg (registered in the period, by registration
+     * date); the rest: the people first in the period on tbmja_agg_area_screen, or by registration date their
+     * flags on tbmja_agg_area_reg. Each person is in one area, so per area the sums are the per-person counts.
+     */
+    String areaAggSql(Filters F, AreaLevel level, Map<String, Object> params) {
+        String where = reporting.areaWhere(F, "a", params);
+        if (where == null) return null;
+        String id = "a." + level.mapCol();
+        String reg = reporting.table("tbmja_agg_area_reg");
+        List<String> sums = new ArrayList<>();
+        if (Reporting.byRegistration(F)) {
+            for (AreaSum k : AREA_AGG) sums.add("COALESCE(SUM(CASE WHEN " + k.byReg() + " THEN a.people END), 0) " + k.key());
+            return "SELECT " + id + " id,\n       COALESCE(SUM(a.people), 0) enumerated,\n       " + String.join(",\n       ", sums) + "\n"
+                    + "FROM " + reg + " a\n"
+                    + "WHERE 1 = 1 " + GeoService.dateSql("a.reg_day", F) + " " + where + "\n"
+                    + "GROUP BY " + id;
+        }
+        List<String> zeros = new ArrayList<>();
+        List<String> totals = new ArrayList<>();
+        for (AreaSum k : AREA_AGG) {
+            sums.add("COALESCE(SUM(CASE WHEN " + k.screenDay() + " THEN a.people END), 0) " + k.key());
+            zeros.add("0 " + k.key());
+            totals.add("SUM(x." + k.key() + ") " + k.key());
+        }
+        return "SELECT x.id, SUM(x.enumerated) enumerated,\n       " + String.join(",\n       ", totals) + "\n"
+                + "FROM (\n"
+                + "  SELECT " + id + " id, SUM(a.people) enumerated, " + String.join(", ", zeros) + "\n"
+                + "  FROM " + reg + " a\n"
+                + "  WHERE 1 = 1 " + where + "\n"
+                + "  GROUP BY " + id + "\n"
+                + "  UNION ALL\n"
+                + "  SELECT " + id + " id, 0 enumerated,\n         " + String.join(",\n         ", sums) + "\n"
+                + "  FROM " + reporting.table("tbmja_agg_area_screen") + " a\n"
+                + "  WHERE " + firstInRange("a", F) + " " + where + "\n"
+                + "  GROUP BY " + id + "\n"
+                + ") x\n"
+                + "GROUP BY x.id";
     }
 
     /** {@link #breakdown} on db_reporting: each person's area from their mapping row (tbmja_fact_ben_map). */
@@ -781,14 +861,19 @@ public class TbIndicatorService {
     /**
      * The extra follow-up keys, from db_reporting (null when it is not ready): ageing per list (how many days ago
      * the person's last screening visit in the period was), and the list counts per district (byDistrict) and per
-     * camp team (teamBacklog). byDistrict and teamBacklog are null with a camp-status limit (not pre-computed).
+     * camp team (teamBacklog). byDistrict and teamBacklog are null when the pre-computed tables cannot answer F.
      */
     private Map<String, Object> gapExtras(Filters F) {
         return cache.filterMap("tb:gaps:extra:v3", F, () -> reporting.attempt("tb.gaps.extra", () -> {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("reportingAsOf", reporting.asOf());
             Map<String, Object> params = new LinkedHashMap<>();
-            Map<String, Object> row = db.iemr(gapAgeingSql(F, params), params).stream().findFirst().orElse(Map.of());
+            String ageingSql = gapAgeingAggSql(F, params);
+            if (ageingSql == null) {
+                params.clear();
+                ageingSql = gapAgeingSql(F, params);
+            }
+            Map<String, Object> row = db.iemr(ageingSql, params).stream().findFirst().orElse(Map.of());
             Map<String, Object> ageing = new LinkedHashMap<>();
             for (Gap g : GAPS) {
                 Map<String, Object> b = new LinkedHashMap<>();
@@ -849,23 +934,57 @@ public class TbIndicatorService {
     }
 
     /**
-     * The follow-up list counts per {@code groupCol} over tbmja_agg_screen_day (with {@code join}), named from the
-     * Nikshay district / van masters; rows with no list count are left out, the biggest total first. Null with a
-     * camp-status limit. {@code groupCond} is an extra condition on the group column ("" for none).
+     * {@link #gapAgeingSql} as sums over tbmja_agg_gap_age (Reporting.areaWhere; null when it cannot answer F): each
+     * person on the row of their last screening day in the period (the next one after it, or none), as p.last;
+     * p.sym ("symptomatic in the period") is their latest symptomatic day up to it being in the period. By
+     * registration date: their last day of all, the people registered in the period.
+     */
+    String gapAgeingAggSql(Filters F, Map<String, Object> params) {
+        String where = reporting.areaWhere(F, "a", params);
+        if (where == null) return null;
+        boolean all = Reporting.byRegistration(F) || (F.from.isEmpty() && F.to.isEmpty());
+        String last;
+        String sym;
+        if (all) {
+            last = "a.next_day IS NULL " + (Reporting.byRegistration(F) ? GeoService.dateSql("a.reg_day", F) : "");
+            sym = "a.sym_seen = 1";
+        } else {
+            last = (F.to.isEmpty() ? "a.next_day IS NULL" : "(a.next_day IS NULL OR a.next_day >= DATE_ADD(:to, INTERVAL 1 DAY))")
+                    + " " + GeoService.dateSql("a.day", F);
+            sym = F.from.isEmpty() ? "a.sym_upto IS NOT NULL" : "a.sym_upto >= :from";
+        }
+        List<String> sums = new ArrayList<>();
+        for (Gap g : GAPS) {
+            String person = g.person().replace("p.sym", "(" + sym + ")").replaceAll("\\b[sc]\\.", "a.");
+            String days = "DATEDIFF(CURDATE(), " + ageingFrom(g.key()).replace("dx.", "a.").replace("p.last", "a.day") + ")";
+            String[] bucket = {days + " <= 7", days + " BETWEEN 8 AND 14", days + " BETWEEN 15 AND 30", days + " > 30"};
+            for (int i = 0; i < bucket.length; i++) {
+                sums.add("COALESCE(SUM(CASE WHEN (" + person + ") AND " + bucket[i] + " THEN a.people END), 0) " + g.key() + "_" + i);
+            }
+        }
+        return "SELECT " + String.join(",\n       ", sums) + "\n"
+                + "FROM " + reporting.table("tbmja_agg_gap_age") + " a\n"
+                + "WHERE " + last.trim() + " " + where;
+    }
+
+    /**
+     * The follow-up list counts per {@code groupCol} over the pre-computed rows of {@link #aggFrom} (with {@code join}),
+     * named from the Nikshay district / van masters; rows with no list count are left out, the biggest total first.
+     * Null when those tables cannot answer F. {@code groupCond} is an extra condition on the group column ("" for none).
      */
     private List<Map<String, Object>> gapGroups(Filters F, String groupCol, String join, String groupCond,
                                                 String idKey, String nameKey) {
-        // the screening-day table cannot be limited by registration date
-        if (Reporting.byRegistration(F)) return null;
         Map<String, Object> params = new LinkedHashMap<>();
-        String where = reporting.aggWhere(F, "a", params);
-        if (where == null) return null;
+        AggFrom from = aggFrom(F, params);
+        if (from == null) return null;
         List<String> sums = new ArrayList<>();
-        for (Gap g : GAPS) sums.add("COALESCE(SUM(CASE WHEN " + g.agg() + " THEN a.people END), 0) " + g.key());
+        for (Gap g : GAPS) sums.add("COALESCE(SUM(CASE WHEN " + from.cond(g.agg(), g.person()) + " THEN a.people END), 0) " + g.key());
+        // "FROM <table> a\nWHERE ...": the join goes between the two lines
+        int nl = from.sql().indexOf('\n');
         String sql = "SELECT " + groupCol + " id,\n       " + String.join(",\n       ", sums) + "\n"
-                + "FROM " + reporting.table("tbmja_agg_screen_day") + " a\n"
+                + from.sql().substring(0, nl + 1)
                 + (join == null ? "" : join + "\n")
-                + "WHERE " + groupCol + " IS NOT NULL AND " + firstInRange("a", F) + " " + where
+                + from.sql().substring(nl + 1) + " AND " + groupCol + " IS NOT NULL"
                 + (groupCond.isEmpty() ? "" : " " + groupCond) + "\n"
                 + "GROUP BY " + groupCol;
         List<Map<String, Object>> rows = new ArrayList<>();
@@ -892,14 +1011,11 @@ public class TbIndicatorService {
 
     /** {@link #gapCounts} as sums over tbmja_agg_screen_day; null when F needs the per-person tables. */
     String gapAggSql(Filters F, Map<String, Object> params) {
-        if (Reporting.byRegistration(F)) return null;
-        String where = reporting.aggWhere(F, "a", params);
-        if (where == null) return null;
+        AggFrom from = aggFrom(F, params);
+        if (from == null) return null;
         List<String> sums = new ArrayList<>();
-        for (Gap g : GAPS) sums.add("COALESCE(SUM(CASE WHEN " + g.agg() + " THEN a.people END), 0) " + g.key());
-        return "SELECT " + String.join(",\n       ", sums) + "\n"
-                + "FROM " + reporting.table("tbmja_agg_screen_day") + " a\n"
-                + "WHERE " + firstInRange("a", F) + " " + where;
+        for (Gap g : GAPS) sums.add("COALESCE(SUM(CASE WHEN " + from.cond(g.agg(), g.person()) + " THEN a.people END), 0) " + g.key());
+        return "SELECT " + String.join(",\n       ", sums) + "\n" + from.sql();
     }
 
     /** {@link #gapCounts} over the per-person rows of {@link #reportingSql}. */
@@ -913,7 +1029,11 @@ public class TbIndicatorService {
         Map<String, Object> row = cache.filterMap("tb:sputumCollected", F, () -> {
             Map<String, Object> fast = reporting.attempt("tb.sputumCollected", () -> {
                 Map<String, Object> params = new LinkedHashMap<>();
-                List<Map<String, Object>> rows = db.iemr(sputumReportingSql(F, params), params);
+                PersonDayRows pd = personDayRows(F, params);
+                if (pd == null) params.clear();
+                String sql = pd != null ? "SELECT COALESCE(SUM(a.people), 0) n\n" + pd.from() + " AND a.sputc = 1"
+                        : sputumReportingSql(F, params);
+                List<Map<String, Object>> rows = db.iemr(sql, params);
                 return rows.isEmpty() ? new LinkedHashMap<String, Object>() : new LinkedHashMap<>(rows.get(0));
             });
             if (fast != null) return fast;
@@ -1066,7 +1186,8 @@ public class TbIndicatorService {
         if (agg == null) params.clear();
         String totals = agg != null ? agg : reportingSql(F, params);
         // the breakdown's params are the same filter params (same names, same values)
-        String breakdown = breakdownReportingSql(F, params);
+        String breakdown = breakdownAggSql(F, params);
+        if (breakdown == null) breakdown = breakdownReportingSql(F, params);
         String sql = "SELECT 'T' part, NULL month, NULL sex, NULL age, t.*\nFROM (\n" + totals + "\n) t\n"
                 + "UNION ALL\n"
                 + "SELECT 'B', b.*\nFROM (\n" + breakdown + "\n) b";
@@ -1121,6 +1242,59 @@ public class TbIndicatorService {
                 + "LEFT JOIN " + reporting.table("tbmja_fact_ben") + " s ON s.ben_reg_id = p.ben\n"
                 + "LEFT JOIN " + reporting.table("tbmja_fact_ben") + " c ON c.ben_reg_id = p.ben"
                 + BREAKDOWN_GROUP;
+    }
+
+    /**
+     * {@link #breakdownReportingSql} as sums over tbmja_agg_person_day (null when it cannot answer F): each person on
+     * their first screening day in the period, its month and their age on it; "p.x" (an answer in the period) is
+     * their next such day being in the period. With no dates their first row, all their days; by registration date
+     * that row of the people registered in the period, the month and age of their registration.
+     */
+    String breakdownAggSql(Filters F, Map<String, Object> params) {
+        PersonDayRows pd = personDayRows(F, params);
+        if (pd == null) return null;
+        boolean dated = pd.dated();
+        List<String> sums = new ArrayList<>();
+        sums.add("COALESCE(SUM(a.people), 0) people");
+        for (Indicator ind : INDICATORS) {
+            if (ind.sql() == null) continue;
+            String c = ind.sql();
+            for (String k : List.of("sym", "asym", "hist")) {
+                String in = dated
+                        ? "(a." + k + "_next IS NOT NULL" + (F.to.isEmpty() ? "" : " AND a." + k + "_next < DATE_ADD(:to, INTERVAL 1 DAY)") + ")"
+                        : "a.f_" + k + " = 1";
+                c = c.replaceAll("\\bp\\." + k + "\\b", "(" + in + ")");
+            }
+            c = c.replaceAll("\\b[sc]\\.", "a.");
+            sums.add("COALESCE(SUM(CASE WHEN " + c + " THEN a.people END), 0) " + key(ind.code()));
+        }
+        return "SELECT " + pd.month() + " month, a.sex sex, " + pd.age() + " age,\n       " + String.join(",\n       ", sums) + "\n"
+                + pd.from()
+                + BREAKDOWN_GROUP;
+    }
+
+    /**
+     * The rows of tbmja_agg_person_day that count each person of {@link #reportingSql} once for F ({@code from}:
+     * "FROM ... a WHERE ..."), with the month and age group of {@link #breakdownReportingSql} on them; null when the
+     * table cannot answer F. {@code dated}: on the person's first day in the period (else their first row).
+     */
+    record PersonDayRows(String from, String month, String age, boolean dated) { }
+
+    PersonDayRows personDayRows(Filters F, Map<String, Object> params) {
+        String where = reporting.areaWhere(F, "a", params);
+        if (where == null) return null;
+        String table = "FROM " + reporting.table("tbmja_agg_person_day") + " a\nWHERE ";
+        if (Reporting.byRegistration(F)) {
+            return new PersonDayRows(table + "a.first = 1 " + GeoService.dateSql("a.reg_day", F) + " " + where,
+                    "a.r_month", "a.r_age", false);
+        }
+        if (!F.from.isEmpty() || !F.to.isEmpty()) {
+            return new PersonDayRows(table + firstInRange("a", F) + " " + where, "DATE_FORMAT(a.day, '%Y-%m')",
+                    "CASE WHEN a.age_band = 9 THEN 'U' WHEN a.age_band <= 2 THEN 'Y' ELSE 'O' END", true);
+        }
+        // no visit time at all: TIMESTAMPDIFF is NULL, so not 'Y' (f_age_band is aged on today)
+        return new PersonDayRows(table + firstInRange("a", F) + " " + where, "a.f_month",
+                "CASE WHEN a.f_age_band = 9 THEN 'U' WHEN a.f_month IS NULL THEN 'O' WHEN a.f_age_band <= 2 THEN 'Y' ELSE 'O' END", false);
     }
 
     /** {@link #sql} per (month, sex, age): sex and birth date from the person's beneficiary details. */
@@ -1198,20 +1372,48 @@ public class TbIndicatorService {
      * that kind in the period. Null when F needs the per-person tables (camp window).
      */
     String aggSql(Filters F, Map<String, Object> params) {
-        if (Reporting.byRegistration(F)) return null;
-        String where = reporting.aggWhere(F, "a", params);
-        if (where == null) return null;
+        AggFrom from = aggFrom(F, params);
+        if (from == null) return null;
         List<String> sums = new ArrayList<>();
-        sums.add("COALESCE(SUM(CASE WHEN " + AGG.get("people") + " THEN a.people END), 0) people");
+        sums.add("COALESCE(SUM(CASE WHEN " + from.cond(AGG.get("people"), "1") + " THEN a.people END), 0) people");
         for (Indicator ind : INDICATORS) {
             if (ind.sql() == null) continue;
             String c = AGG.get(ind.code());
             if (c == null) throw new IllegalStateException("no pre-computed sum for indicator " + ind.code());
-            sums.add("COALESCE(SUM(CASE WHEN " + c + " THEN a.people END), 0) " + key(ind.code()));
+            sums.add("COALESCE(SUM(CASE WHEN " + from.cond(c, ind.sql()) + " THEN a.people END), 0) " + key(ind.code()));
         }
-        return "SELECT " + String.join(",\n       ", sums) + "\n"
-                + "FROM " + reporting.table("tbmja_agg_screen_day") + " a\n"
-                + "WHERE " + firstInRange("a", F) + " " + where;
+        return "SELECT " + String.join(",\n       ", sums) + "\n" + from.sql();
+    }
+
+    /**
+     * "FROM ... a WHERE ..." of the pre-computed rows {@link #reportingSql} sums, for F; null when F needs the
+     * per-person tables. By registration date (byReg): tbmja_agg_area_reg, each person registered in the period
+     * once, with their screening on any date. Else the people first in the period on tbmja_agg_screen_day, or on
+     * tbmja_agg_area_screen with a camp-status limit.
+     */
+    AggFrom aggFrom(Filters F, Map<String, Object> params) {
+        if (Reporting.byRegistration(F)) {
+            String where = reporting.areaWhere(F, "a", params);
+            if (where == null) return null;
+            return new AggFrom("FROM " + reporting.table("tbmja_agg_area_reg") + " a\n"
+                    + "WHERE 1 = 1 " + GeoService.dateSql("a.reg_day", F) + " " + where, true);
+        }
+        boolean camp = F.campWindows != null;
+        String where = camp ? reporting.areaWhere(F, "a", params) : reporting.aggWhere(F, "a", params);
+        if (where == null) return null;
+        return new AggFrom("FROM " + reporting.table(camp ? "tbmja_agg_area_screen" : "tbmja_agg_screen_day") + " a\n"
+                + "WHERE " + firstInRange("a", F) + " " + where, false);
+    }
+
+    /**
+     * {@link #aggFrom}'s rows. {@link #cond} gives a count's condition on them: its {@link #AGG} form on a screening-day
+     * table; on tbmja_agg_area_reg its per-person form ("p.sym OR s.xpres"), each person's flags being its columns,
+     * for the people with a screening (any_scr), as {@link #reportingSql} keeps only those.
+     */
+    record AggFrom(String sql, boolean byReg) {
+        String cond(String agg, String person) {
+            return byReg ? "a.any_scr = 1 AND (" + person.replaceAll("\\b[psc]\\.", "a.") + ")" : agg;
+        }
     }
 
     /**

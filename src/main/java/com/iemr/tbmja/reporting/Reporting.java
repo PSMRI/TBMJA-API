@@ -222,6 +222,61 @@ public class Reporting {
      */
     public String aggWhere(Filters F, String a, Map<String, Object> params) {
         if (F.campWindows != null) return null;
+        return placeAndTeam(F, a, params);
+    }
+
+    /**
+     * {@link #aggWhere} on the pre-computed area tables (tbmja_agg_area_screen, tbmja_agg_area_reg; alias a), which
+     * also hold the camp-status limit: a person has a row per camp day (ReportingProfileSql.campEvents), so without
+     * a limit only their first (camp_first = 1) counts, and with one the row of their first day in a matching camp's
+     * window. Null, so the caller runs its per-person query, until the nightly run has built these tables, or when
+     * someone's camp days are on more than one van (they could then match two camps).
+     */
+    public String areaWhere(Filters F, String a, Map<String, Object> params) {
+        AreaTables t = areaTables();
+        if (!t.built() || (F.campWindows != null && t.multiVan())) return null;
+        String where = placeAndTeam(F, a, params);
+        if (F.campWindows == null) return where + " AND " + a + ".camp_first = 1";
+        if (F.campWindows.isEmpty()) return "AND 1 = 0";
+        List<String> ors = new ArrayList<>();
+        for (int i = 0; i < F.campWindows.size(); i++) {
+            ors.add("(" + a + ".camp_van = :cv" + i + " AND " + a + ".village_id = :cvl" + i
+                    + " AND " + a + ".camp_day >= :cs" + i + " AND " + a + ".camp_day < DATE_ADD(:ce" + i + ", INTERVAL 1 DAY)"
+                    + " AND (" + a + ".camp_prev IS NULL OR " + a + ".camp_prev < :cs" + i + "))");
+        }
+        return where + " AND (" + String.join("\n    OR ", ors) + ")";
+    }
+
+    /** Whether the area tables are built, and whether anyone's camp days are on more than one van. */
+    record AreaTables(boolean built, boolean multiVan) { }
+
+    private volatile String areaRun;
+    private volatile AreaTables area = new AreaTables(false, false);
+
+    /** {@link AreaTables} of the live run, read once per run. */
+    AreaTables areaTables() {
+        String run = asOf();
+        if (run == null) return new AreaTables(false, false);
+        if (run.equals(areaRun)) return area;
+        AreaTables t;
+        try {
+            Map<String, Object> n = db.first("SELECT COUNT(*) tables_found FROM information_schema.tables"
+                    + " WHERE table_schema = :schema AND table_name IN (:names)",
+                    Map.of("schema", schema(), "names", ReportingProfileSql.AREA_TABLES));
+            boolean built = Num.l(n.get("tables_found")) == ReportingProfileSql.AREA_TABLES.size();
+            boolean multi = built && Num.l(db.first("SELECT COUNT(*) multi_van FROM (SELECT 1 FROM "
+                    + table("tbmja_fact_camp_event") + " WHERE camp_multi = 1 LIMIT 1) x", Map.of()).get("multi_van")) > 0;
+            t = new AreaTables(built, multi);
+        } catch (RuntimeException err) {
+            Log.warn("reporting.area_tables_unavailable", Log.err(err));
+            return new AreaTables(false, false);
+        }
+        area = t;
+        areaRun = run;
+        return t;
+    }
+
+    private String placeAndTeam(Filters F, String a, Map<String, Object> params) {
         params.putAll(GeoService.filterParams(F));
         if (F.denyGeo) return "AND 1 = 0";
         List<String> parts = new ArrayList<>();

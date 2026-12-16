@@ -40,6 +40,8 @@ public final class FakeDb {
     public Function<String, List<Map<String, Object>>> rows = sql -> List.of(AnyRow.forSql(sql));
     /** db_reporting's last successful run; null = reporting never ran. */
     public String reportingAsOf = "2026-12-10 02:00:00";
+    /** The nightly area tables (Reporting.areaWhere) are built; null = answer their check from {@link #rows}. */
+    public Boolean areaTablesBuilt = true;
 
     public FakeDb() {
         when(db.iemr(anyString())).thenAnswer(inv -> answer(inv.getArgument(0), Map.of()));
@@ -56,6 +58,13 @@ public final class FakeDb {
                 calls.add(new Call(sql, inv.getArgument(1)));
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("asOf", reportingAsOf);
+                return m;
+            }
+            if (sql.contains("tables_found") && areaTablesBuilt != null) {
+                Map<String, ?> params = inv.getArgument(1);
+                calls.add(new Call(sql, params));
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("tables_found", areaTablesBuilt ? (long) ((java.util.Collection<?>) params.get("names")).size() : 0L);
                 return m;
             }
             List<Map<String, Object>> r = answer(sql, inv.getArgument(1));
