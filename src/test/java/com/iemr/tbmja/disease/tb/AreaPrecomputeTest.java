@@ -276,6 +276,24 @@ class AreaPrecomputeTest {
     }
 
     @Test
+    void breakdownRowsWithTheSameScreenedAreOrderedByAreaIdWhateverTheQueryOrder() {
+        for (List<Long> order : List.of(List.of(30L, 7L, 12L), List.of(12L, 30L, 7L))) {
+            FakeDb f = new FakeDb();
+            f.rows = sql -> {
+                if (sql.contains("SUM(x.enumerated) enumerated")) {
+                    return order.stream().map(id -> (Map<String, Object>) new AnyRow("id", id, "enumerated", 10L,
+                            "screened", id == 30L ? 9L : 5L)).toList();
+                }
+                return List.of(AnyRow.forSql(sql));
+            };
+            Map<String, Object> body = new TbIndicatorService(f.db, f.geo(), FakeDb.cache(), f.reporting())
+                    .breakdown(DashboardFixtures.dated(), "village");
+            List<?> rows = (List<?>) body.get("rows");
+            assertEquals(List.of("30", "7", "12"), rows.stream().map(r -> ((Map<?, ?>) r).get("id")).toList());
+        }
+    }
+
+    @Test
     void withoutACampLimitOrRegistrationDateTheIndicatorsStayOnTheScreeningDayTable() {
         String sql = service(true, false).aggSql(DashboardFixtures.dated(), new HashMap<>());
         assertTrue(sql.contains("tbmja_agg_screen_day a"));

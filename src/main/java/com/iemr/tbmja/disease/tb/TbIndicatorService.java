@@ -445,7 +445,7 @@ public class TbIndicatorService {
                 if (id == null) continue;   // address village not in the Nikshay masters
                 out.add(areaRow(String.valueOf(Num.l(id)), names.get(String.valueOf(Num.l(id))), r));
             }
-            out.sort((a, b) -> Long.compare(Num.l(b.get("screened")), Num.l(a.get("screened"))));
+            out.sort(AREA_ORDER);
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("rows", out);
             return m;
@@ -457,6 +457,14 @@ public class TbIndicatorService {
         body.put("totals", areaTotals(wrapped == null ? null : wrapped.get("rows")));
         return body;
     }
+
+    /**
+     * The breakdown's row order: most screened first, then by area id, so the order (and so each page of it) is
+     * the same on every computation, whatever order the query returned equal rows in.
+     */
+    static final java.util.Comparator<Map<String, Object>> AREA_ORDER =
+            java.util.Comparator.<Map<String, Object>>comparingLong(r -> -Num.l(r.get("screened")))
+                    .thenComparingLong(r -> Num.l(r.get("id")));
 
     /**
      * Sums of the rows (each person is in one area, so the rows add up): enumerated, screened, presumptive,

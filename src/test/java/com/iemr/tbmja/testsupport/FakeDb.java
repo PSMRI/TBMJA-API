@@ -42,6 +42,8 @@ public final class FakeDb {
     public String reportingAsOf = "2026-12-10 02:00:00";
     /** The nightly area tables (Reporting.areaWhere) are built; null = answer their check from {@link #rows}. */
     public Boolean areaTablesBuilt = true;
+    /** Whether the last successful run published the other nightly tables asked about (null: ask rows). */
+    public Boolean tablesPublished = true;
 
     public FakeDb() {
         when(db.iemr(anyString())).thenAnswer(inv -> answer(inv.getArgument(0), Map.of()));
@@ -54,18 +56,23 @@ public final class FakeDb {
         when(db.sourceQuery(anyString(), anyMap())).thenAnswer(inv -> answer(inv.getArgument(0), inv.getArgument(1)));
         when(db.first(anyString(), anyMap())).thenAnswer(inv -> {
             String sql = inv.getArgument(0);
-            if (sql.contains("tbmja_etl_run_log") && sql.contains("MAX(started_at)")) {
+            if (sql.contains("tbmja_etl_run_log") && sql.contains("MAX(started_at)") && !sql.contains("tables_published")) {
                 calls.add(new Call(sql, inv.getArgument(1)));
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("asOf", reportingAsOf);
                 return m;
             }
-            if (sql.contains("tables_found") && areaTablesBuilt != null) {
+            if (sql.contains("tables_published")) {
                 Map<String, ?> params = inv.getArgument(1);
-                calls.add(new Call(sql, params));
-                Map<String, Object> m = new LinkedHashMap<>();
-                m.put("tables_found", areaTablesBuilt ? (long) ((java.util.Collection<?>) params.get("names")).size() : 0L);
-                return m;
+                // Reporting.areaTables asks for all of ReportingProfileSql.AREA_TABLES, tbmja_agg_area_screen among them
+                boolean area = params.values().stream().anyMatch(v -> String.valueOf(v).contains("\"tbmja_agg_area_screen\""));
+                Boolean flag = area ? areaTablesBuilt : tablesPublished;
+                if (flag != null) {
+                    calls.add(new Call(sql, params));
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("tables_published", flag ? 1L : 0L);
+                    return m;
+                }
             }
             List<Map<String, Object>> r = answer(sql, inv.getArgument(1));
             return r.isEmpty() ? new LinkedHashMap<>() : r.get(0);

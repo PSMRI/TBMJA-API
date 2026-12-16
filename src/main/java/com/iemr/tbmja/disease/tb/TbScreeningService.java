@@ -902,10 +902,12 @@ public class TbScreeningService {
     }
 
     /**
-     * Runs a household query with tbmja_fact_household_first, and again without it when it fails: the table is built
-     * by the nightly run, so it is missing until the first run after this code is deployed.
+     * Runs a household query with tbmja_fact_household_first once a successful nightly run has published it (until
+     * then it is missing, or empty while the first run after this code is deployed builds it), else without it; and
+     * again without it when it fails.
      */
     <T> T withFirstMember(java.util.function.Function<Boolean, T> query) {
+        if (!reporting.published(List.of("tbmja_fact_household_first"))) return query.apply(false);
         try {
             return query.apply(true);
         } catch (RuntimeException err) {

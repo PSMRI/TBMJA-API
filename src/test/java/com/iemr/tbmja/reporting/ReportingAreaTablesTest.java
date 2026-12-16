@@ -8,12 +8,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.HashMap;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import org.junit.jupiter.api.Test;
 
 import com.iemr.tbmja.config.AppProperties;
 import com.iemr.tbmja.dto.Filters;
 import com.iemr.tbmja.testsupport.FakeDb;
 import com.iemr.tbmja.testsupport.FakeDb.AnyRow;
+import com.iemr.tbmja.testsupport.FakeDb.Call;
 
 /** Reporting.areaWhere: the area tables' state is read once per run; the nightly run builds them. */
 class ReportingAreaTablesTest {
@@ -21,7 +23,7 @@ class ReportingAreaTablesTest {
     private final FakeDb fake = new FakeDb();
 
     private long checks() {
-        return fake.calls.stream().filter(c -> c.sql().contains("tables_found")).count();
+        return fake.calls.stream().filter(c -> c.sql().contains("tables_published")).count();
     }
 
     @Test
@@ -45,7 +47,7 @@ class ReportingAreaTablesTest {
         fake.reportingAsOf = "2026-12-10 02:00:00";
         fake.areaTablesBuilt = null;
         fake.rows = sql -> {
-            if (sql.contains("tables_found")) throw new IllegalStateException("no access");
+            if (sql.contains("tables_published")) throw new IllegalStateException("no access");
             return List.of(AnyRow.forSql(sql));
         };
         Reporting r = new Reporting(fake.db, new AppProperties());
@@ -53,6 +55,40 @@ class ReportingAreaTablesTest {
         // not remembered: asked again next time
         r.areaTables();
         assertEquals(2, checks());
+    }
+
+    @Test
+    void theAggregatesAreUsedOnlyOnceASuccessfulRunPublishedThem() {
+        Reporting r = new Reporting(fake.db, new AppProperties());
+        assertNotNull(r.aggWhere(new Filters(), "a", new HashMap<>()));
+        Call check = fake.calls.stream().filter(c -> c.sql().contains("tables_published")).findFirst().orElseThrow();
+        assertTrue(check.sql().contains("JSON_CONTAINS_PATH(row_counts, 'all', :t0, :t1"), check.sql());
+        assertTrue(check.sql().contains("WHERE status = 'SUCCESS'"), check.sql());
+        assertEquals("$.\"tbmja_agg_screen_day\"", check.params().get("t0"));
+        // read once per run
+        r.aggWhere(new Filters(), "a", new HashMap<>());
+        assertEquals(1, fake.calls.stream().filter(c -> c.sql().contains("tables_published")).count());
+
+        // the live run did not publish them (an upgrade, before its first run succeeds): the per-person queries
+        FakeDb before = new FakeDb();
+        before.tablesPublished = false;
+        assertNull(new Reporting(before.db, new AppProperties()).aggWhere(new Filters(), "a", new HashMap<>()));
+        assertFalse(new Reporting(before.db, new AppProperties()).published(List.of("tbmja_fact_household_first")));
+
+        // no run yet, or the log cannot be read (not remembered)
+        FakeDb none = new FakeDb();
+        none.reportingAsOf = null;
+        assertFalse(new Reporting(none.db, new AppProperties()).published(List.of("x")));
+        FakeDb broken = new FakeDb();
+        broken.tablesPublished = null;
+        broken.rows = sql -> {
+            if (sql.contains("tables_published")) throw new IllegalStateException("no access");
+            return List.of(AnyRow.forSql(sql));
+        };
+        Reporting b = new Reporting(broken.db, new AppProperties());
+        assertFalse(b.published(List.of("x")));
+        assertFalse(b.published(List.of("x")));
+        assertEquals(2, broken.calls.stream().filter(c -> c.sql().contains("tables_published")).count());
     }
 
     @Test

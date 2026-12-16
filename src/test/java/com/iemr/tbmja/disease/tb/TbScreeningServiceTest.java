@@ -748,6 +748,20 @@ class TbScreeningServiceTest {
     }
 
     @Test
+    void householdsCountWithoutTheNightlyTablesUntilARunPublishedThem() {
+        fake.tablesPublished = false;
+        Map<String, Object> out = reporting().householdBreakdown(place(), false, 0);
+        assertNotNull(out.get("total"));
+        assertNotNull(reporting().weeklyScreened(place()));
+        // neither the household sums nor the first-member table: the per-person rule over the published data
+        assertFalse(fake.ran("tbmja_agg_household_day"), fake.allSql());
+        assertFalse(fake.ran("tbmja_agg_screen_week"), fake.allSql());
+        assertFalse(fake.ran("tbmja_fact_household_first hf"), fake.allSql());
+        assertTrue(fake.ran("NOT EXISTS (SELECT 1 FROM db_reporting.tbmja_fact_household_member hm"), fake.allSql());
+        assertFalse(fake.ran("households.first_member_fallback"));
+    }
+
+    @Test
     void householdsFallBackUntilTheFirstMemberTableIsBuilt() {
         fake.rows = sql -> {
             if (sql.contains("tbmja_fact_household_first") || sql.contains("tbmja_agg_household_day")
