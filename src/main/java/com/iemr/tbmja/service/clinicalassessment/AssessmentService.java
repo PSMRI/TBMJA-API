@@ -296,7 +296,7 @@ public class AssessmentService {
         a.setAssessmentDate(assessmentDate);
         a.setDoctorUserID(userID);
         a.setDoctorName(doctorName(doctor, userID));
-        a.setSpecialistType(specialistType(doctor));
+        a.setSpecialisation(doctor == null ? null : doctor.getSpecialisation());
         a.setCxrAvailable(cxrAvailable);
         // Without an X-ray result only "not adequate" is kept (it is what moves the case on).
         Boolean quality = r.getCxrQualityAdequate();
@@ -383,16 +383,6 @@ public class AssessmentService {
             return doctor.getFullName();
         }
         return userName(doctor, userID);
-    }
-
-    /**
-     * The doctor's specialist type; OTHER when not set.
-     */
-    private static String specialistType(DoctorAccessRepo.Doctor doctor) {
-        if (doctor != null && doctor.getSpecialistType() != null) {
-            return doctor.getSpecialistType();
-        }
-        return "OTHER";
     }
 
     static String userName(DoctorAccessRepo.Doctor doctor, Integer userID) {
