@@ -209,7 +209,7 @@ public class CaseReviewService {
         boolean draft = Boolean.TRUE.equals(a.getIsDraft());
         return new AssessmentView(a.getAssessmentID(), draft ? null : a.getVisitNo(), a.getVisitCode(), draft,
                 a.getAssessmentDate(),
-                a.getDoctorUserID(), a.getDoctorName(), a.getSpecialistType(), a.getCxrAvailable(),
+                a.getDoctorUserID(), a.getDoctorName(), a.getSpecialisation(), a.getCxrAvailable(),
                 a.getCxrQualityAdequate(), a.getXrayExternalOrderID(), a.getCxrInterpretation(), a.getClinicalNotes(), a.getOutcome(),
                 Boolean.TRUE.equals(a.getAdviceNaat()), Boolean.TRUE.equals(a.getAdviceRepeatCxr()),
                 Boolean.TRUE.equals(a.getAdviceReferHigherCentre()),

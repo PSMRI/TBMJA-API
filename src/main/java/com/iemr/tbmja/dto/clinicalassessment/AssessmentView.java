@@ -58,7 +58,8 @@ public class AssessmentView {
 
 	private String doctorName;
 
-	private String specialistType;
+	/** the doctor's specialisation; null when the doctor has none */
+	private String specialisation;
 
 	private Boolean cxrAvailable;
 

@@ -127,8 +127,8 @@ class AssessmentServiceTest {
 				return "chetan saroya";
 			}
 
-			public String getSpecialistType() {
-				return "MEDICAL_OFFICER";
+			public String getSpecialisation() {
+				return "Pulmonology";
 			}
 		};
 		when(doctorRepo.findDoctor(DOCTOR)).thenReturn(doctor);
@@ -188,7 +188,7 @@ class AssessmentServiceTest {
 		assertEquals(TODAY, a.getAssessmentDate());
 		assertEquals(1, a.getVisitNo());
 		assertEquals("chetan saroya", a.getDoctorName());
-		assertEquals("MEDICAL_OFFICER", a.getSpecialistType());
+		assertEquals("Pulmonology", a.getSpecialisation());
 		assertTrue(a.getCxrAvailable());
 		assertEquals("half written", a.getClinicalNotes());
 		assertEquals(VISIT, a.getVisitCode());
