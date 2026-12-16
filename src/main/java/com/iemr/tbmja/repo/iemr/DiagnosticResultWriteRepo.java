@@ -35,6 +35,11 @@ import com.iemr.tbmja.dto.clinicalassessment.XrayOrderRow;
  * Writes the Clinical Specialist's X-ray reading into the Stop TB tables on submit: the X-ray order's result
  * (tb_diagnostic_result) and the person's TB suspected row (tb_suspected). Only the columns named here are
  * changed; created_date is kept, so the listing job does not see a new result.
+ * <p>
+ * Both tables are down-synced to the camp (MMU-API). Central picks a row the camp already has ('P') again only
+ * when DownSynced is 'U' or last_mod_date is after DownSyncDate, and the camp applies it only when central's
+ * last_mod_date is after its own. So each update here sets last_mod_date and moves a delivered row ('P') to 'U';
+ * rows not yet sent ('N') or in conflict ('F') keep their state.
  */
 @Repository
 public class DiagnosticResultWriteRepo {
@@ -80,7 +85,9 @@ public class DiagnosticResultWriteRepo {
 		params.put("by", by);
 		return jdbc.update("""
 				UPDATE tb_diagnostic_result
-				   SET result_summary = :summary, tb_presence = :tbPresence, tb_confidence = NULL, modified_by = :by
+				   SET result_summary = :summary, tb_presence = :tbPresence, tb_confidence = NULL, modified_by = :by,
+				       last_mod_date = NOW(),
+				       DownSynced = CASE WHEN DownSynced = 'P' THEN 'U' ELSE DownSynced END
 				 WHERE id = :resultID
 				""", params);
 	}
@@ -117,7 +124,9 @@ public class DiagnosticResultWriteRepo {
 		return jdbc.update("""
 				UPDATE tb_suspected
 				   SET is_chest_xray_done = 1, chest_xray_result = :result, modified_by = :by,
-				       is_tb_confirmed = CASE WHEN :tbConfirmed THEN 1 ELSE is_tb_confirmed END
+				       is_tb_confirmed = CASE WHEN :tbConfirmed THEN 1 ELSE is_tb_confirmed END,
+				       last_mod_date = NOW(),
+				       DownSynced = CASE WHEN DownSynced = 'P' THEN 'U' ELSE DownSynced END
 				 WHERE id = :id
 				""", params);
 	}
