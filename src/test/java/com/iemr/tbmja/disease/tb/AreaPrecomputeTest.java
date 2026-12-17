@@ -294,6 +294,33 @@ class AreaPrecomputeTest {
     }
 
     @Test
+    void theWeeklyChartWithACampLimitAndTheAnalysisByScreeningDateAreSummed() {
+        service(true, false);
+        TbScreeningService s = new TbScreeningService(fake.db, fake.geo(), FakeDb.cache(), fake.reporting());
+        assertNotNull(s.weeklyScreened(camp("")));
+        assertTrue(fake.ran("FROM db_reporting.tbmja_agg_screen_week_camp a"));
+        assertNotNull(s.analysisSliceAgg(camp(Filters.SCREENING)));
+        assertTrue(fake.ran("FROM db_reporting.tbmja_agg_analysis_day a"));
+        assertTrue(fake.ran("CASE WHEN a.sp_next IS NOT NULL AND a.sp_next < DATE_ADD(:to, INTERVAL 1 DAY) THEN 1 ELSE 0 END symP"));
+        Filters fromOnly = DashboardFixtures.dated();
+        fromOnly.dateBasis = Filters.SCREENING;
+        fromOnly.to = "";
+        assertNotNull(s.analysisSliceAgg(fromOnly));
+        assertTrue(fake.ran("CASE WHEN a.sn_next IS NOT NULL THEN 1 ELSE 0 END symN"));
+        assertTrue(fake.ran("a.camp_first = 1"));
+    }
+
+    @Test
+    void theWeeklyChartAndTheAnalysisReadThePeopleBeforeTheTablesAreBuilt() {
+        service(false, false);
+        TbScreeningService s = new TbScreeningService(fake.db, fake.geo(), FakeDb.cache(), fake.reporting());
+        assertNotNull(s.weeklyScreened(camp("")));
+        assertNull(s.analysisSliceAgg(camp(Filters.SCREENING)));
+        assertFalse(fake.ran("tbmja_agg_screen_week_camp"));
+        assertFalse(fake.ran("tbmja_agg_analysis_day"));
+    }
+
+    @Test
     void withoutACampLimitOrRegistrationDateTheIndicatorsStayOnTheScreeningDayTable() {
         String sql = service(true, false).aggSql(DashboardFixtures.dated(), new HashMap<>());
         assertTrue(sql.contains("tbmja_agg_screen_day a"));

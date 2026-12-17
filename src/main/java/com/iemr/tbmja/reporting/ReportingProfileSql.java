@@ -34,12 +34,12 @@ final class ReportingProfileSql {
             "tbmja_fact_ben_regid", "tbmja_fact_household_first", "tbmja_agg_household_day", "tbmja_agg_screen_week",
             "tbmja_fact_camp_event", "tbmja_agg_area_screen", "tbmja_agg_area_reg", "tbmja_agg_gap_age",
             "tbmja_agg_unscreened_area", "tbmja_agg_person_day", "tbmja_agg_reg_area", "tbmja_agg_household_camp",
-            "tbmja_agg_analysis_camp");
+            "tbmja_agg_analysis_camp", "tbmja_agg_screen_week_camp", "tbmja_agg_analysis_day");
 
     /** The tables {@link #campEvents}, {@link #areaScreen} and {@link #areaReg} build (Reporting.areaWhere reads them). */
     static final List<String> AREA_TABLES = List.of("tbmja_fact_camp_event", "tbmja_agg_area_screen", "tbmja_agg_area_reg",
             "tbmja_agg_gap_age", "tbmja_agg_unscreened_area", "tbmja_agg_person_day", "tbmja_agg_reg_area",
-            "tbmja_agg_household_camp", "tbmja_agg_analysis_camp");
+            "tbmja_agg_household_camp", "tbmja_agg_analysis_camp", "tbmja_agg_screen_week_camp", "tbmja_agg_analysis_day");
 
     /** DROP old copies, CREATE the empty {@code _new} copy, its keys, and the live table on the first run. */
     static List<String> prepare(String R, Derived d) {
@@ -321,6 +321,10 @@ final class ReportingProfileSql {
         out.add(derived(R, "tbmja_agg_reg_area", regArea(R), areaKeys("ix_regarea", "day")));
         out.add(derived(R, "tbmja_agg_household_camp", householdDay(R, true), areaKeys("ix_hhcamp", "day")));
         out.add(derived(R, "tbmja_agg_analysis_camp", ReportingEtlSql.analysisSelect(R, true), areaKeys("ix_anacamp", "day")));
+        List<String> weekKeys = new ArrayList<>(areaKeys("ix_wkcamp", "day"));
+        weekKeys.add("ADD KEY ix_wkcamp_basis (basis, day)");
+        out.add(derived(R, "tbmja_agg_screen_week_camp", screenWeek(R, true), weekKeys));
+        out.add(derived(R, "tbmja_agg_analysis_day", analysisDay(R), areaKeys("ix_anaday", "day")));
         return out;
     }
 
@@ -600,6 +604,14 @@ final class ReportingProfileSql {
      * each kept week is whole before its previous days are taken).
      */
     static String screenWeek(String R) {
+        return screenWeek(R, false);
+    }
+
+    /**
+     * {@link #screenWeek}, with {@code campDays} (tbmja_agg_screen_week_camp) each row once per camp day of the
+     * person (ReportingProfileSql.campEvents), for the camp-status limit (Reporting.areaWhere).
+     */
+    static String screenWeek(String R, boolean campDays) {
         String g = R + ".tbmja_stg_ben_agg g ON g.ben_reg_id = sc.ben_reg_id";
         String sc = R + ".tbmja_fact_tb_screen_new sc";
         String kept = "DATE_SUB(CURDATE(), INTERVAL " + (Limits.WEEKLY_WEEKS + 1) + " WEEK)";
@@ -607,7 +619,9 @@ final class ReportingProfileSql {
         String week = "PARTITION BY x.basis, x.ben_reg_id, YEARWEEK(x.day, 1) ORDER BY x.day";
         return "SELECT y.basis, g.state_id, g.district_id, g.tu_id, g.facility_id, g.village_id, g.vanset_id,\n"
                 + "       g.cxr, g.xpres, g.pos, g.tx, y.sym, y.day, y.prev_in_week, y.prev_sym,\n"
-                + "       CASE WHEN y.basis = 'D' THEN g.day END reg_day, COUNT(*) people\n"
+                + "       CASE WHEN y.basis = 'D' THEN g.day END reg_day,\n"
+                + (campDays ? "       " + AREA_CAMP + ",\n" : "")
+                + "       COUNT(*) people\n"
                 + "FROM (\n"
                 + "  SELECT x.basis, x.ben_reg_id, x.day, x.sym,\n"
                 + "         LAG(x.day) OVER (" + week + ") prev_in_week,\n"
@@ -631,8 +645,43 @@ final class ReportingProfileSql {
                 + "  ) x\n"
                 + ") y\n"
                 + "JOIN " + g.replace("sc.ben_reg_id", "y.ben_reg_id") + "\n"
+                + (campDays ? "LEFT JOIN " + R + ".tbmja_fact_camp_event_new ce ON ce.ben_reg_id = y.ben_reg_id\n" : "")
                 + "WHERE y.day >= " + kept + "\n"
                 + "GROUP BY y.basis, g.state_id, g.district_id, g.tu_id, g.facility_id, g.village_id, g.vanset_id,\n"
-                + "         g.cxr, g.xpres, g.pos, g.tx, y.sym, y.day, y.prev_in_week, y.prev_sym, reg_day";
+                + "         g.cxr, g.xpres, g.pos, g.tx, y.sym, y.day, y.prev_in_week, y.prev_sym, reg_day"
+                + (campDays ? ", ce.camp_van, ce.camp_day, ce.camp_prev, camp_first" : "");
+    }
+
+    /**
+     * The analysis slice by screening date (TbScreeningService.analysisSliceAgg, dateBasis=screening): one row per
+     * person and day of their live (del0) screening rows with a visit date. A person counts on their first day in
+     * the period (prev_day before it); their age band is on that day's first visit (the first in the period), and
+     * sp_next / sn_next (their next day, from this one, with sym_present / sym_no = 1) say whether a row in the
+     * period has it. Each row once per camp day of the person (Reporting.areaWhere).
+     */
+    static String analysisDay(String R) {
+        String next = "MIN(CASE WHEN d.%s = 1 THEN d.day END) OVER (PARTITION BY d.ben_reg_id\n"
+                + "           ORDER BY d.day DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) %s";
+        return "SELECT g.state_id, g.district_id, g.tu_id, g.facility_id, g.village_id, g.vanset_id, g.sex,\n"
+                + "       " + Reporting.ageBand("m.dob", "COALESCE(e.ts, m.created_date, CURDATE())") + " age_band,\n"
+                + "       g.pos, IFNULL(b.a_tn, 0) a_tn, IFNULL(b.a_cxr, 0) a_cxr, e.day, e.prev_day, e.first, e.sp_next, e.sn_next,\n"
+                + "       " + AREA_CAMP + ", COUNT(*) people\n"
+                + "FROM (\n"
+                + "  SELECT d.ben_reg_id, d.day, d.ts, LAG(d.day) OVER w prev_day, ROW_NUMBER() OVER w = 1 first,\n"
+                + "         " + next.formatted("sp", "sp_next") + ",\n"
+                + "         " + next.formatted("sn", "sn_next") + "\n"
+                + "  FROM (SELECT sc.ben_reg_id, DATE(sc.visit_date) day, MIN(sc.visit_date) ts, MAX(sc.sym_present) sp, MAX(sc.sym_no) sn\n"
+                + "        FROM " + R + ".tbmja_fact_tb_screen_new sc\n"
+                + "        WHERE sc.del0 = 1 AND sc.visit_date IS NOT NULL\n"
+                + "        GROUP BY sc.ben_reg_id, DATE(sc.visit_date)) d\n"
+                + "  WINDOW w AS (PARTITION BY d.ben_reg_id ORDER BY d.day)\n"
+                + ") e\n"
+                + "JOIN " + R + ".tbmja_stg_ben_agg g ON g.ben_reg_id = e.ben_reg_id\n"
+                + "JOIN " + R + ".tbmja_fact_ben_map_new m ON m.ben_reg_id = e.ben_reg_id\n"
+                + "LEFT JOIN " + R + ".tbmja_fact_ben_new b ON b.ben_reg_id = e.ben_reg_id\n"
+                + "LEFT JOIN " + R + ".tbmja_fact_camp_event_new ce ON ce.ben_reg_id = e.ben_reg_id\n"
+                + "GROUP BY g.state_id, g.district_id, g.tu_id, g.facility_id, g.village_id, g.vanset_id, g.sex, age_band,\n"
+                + "         g.pos, a_tn, a_cxr, e.day, e.prev_day, e.first, e.sp_next, e.sn_next,\n"
+                + "         ce.camp_van, ce.camp_day, ce.camp_prev, camp_first";
     }
 }

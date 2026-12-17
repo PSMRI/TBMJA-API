@@ -121,6 +121,10 @@ class ReportingAreaTablesTest {
         assertFalse(ReportingProfileSql.householdDay("R", false).contains("camp"));
         assertTrue(ReportingEtlSql.analysisSelect("R", true).endsWith("14, 15, 16, 17, 18"));
         assertTrue(ReportingEtlSql.analysisSelect("R", false).endsWith("13, 14"));
+        assertTrue(ReportingProfileSql.screenWeek("R", true).contains("ce.camp_van, ce.camp_day, ce.camp_prev, camp_first"));
+        assertEquals(ReportingProfileSql.screenWeek("R"), ReportingProfileSql.screenWeek("R", false));
+        assertFalse(ReportingProfileSql.screenWeek("R").contains("camp"));
+        assertTrue(ReportingProfileSql.analysisDay("R").contains("sc.del0 = 1 AND sc.visit_date IS NOT NULL"));
         assertTrue(names.indexOf("tbmja_fact_tb_suspected") < names.indexOf("tbmja_agg_gap_age"));
     }
 }

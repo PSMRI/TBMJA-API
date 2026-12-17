@@ -675,10 +675,12 @@ public class TbScreeningService {
         return row != null ? row : new LinkedHashMap<>();
     }
 
-    /** {@link #analysisSliceReporting} as SUMs over tbmja_agg_analysis. With a camp-window limit over tbmja_agg_analysis_camp; null by screening date. */
+    /**
+     * {@link #analysisSliceReporting} as SUMs over tbmja_agg_analysis. With a camp-window limit over
+     * tbmja_agg_analysis_camp; by screening date over tbmja_agg_analysis_day.
+     */
     Map<String, Object> analysisSliceAgg(Filters F) {
-        // the table is per registration day: dateBasis=screening reads the per-person rows
-        if (Reporting.byScreening(F)) return null;
+        if (Reporting.byScreening(F)) return analysisByScreeningAgg(F);
         Map<String, Object> p = new LinkedHashMap<>();
         // a camp-status limit: tbmja_agg_analysis_camp, the same rows once per camp day (Reporting.areaWhere)
         boolean camp = F.campWindows != null;
@@ -688,6 +690,25 @@ public class TbScreeningService {
                 + "FROM (SELECT a.sex, a.age_band band, a.pos tb, a.a_tn tn, a.a_cxr cxr, a.sym_p symP, a.sym_n symN, a.people\n"
                 + "      FROM " + reporting.table(camp ? "tbmja_agg_analysis_camp" : "tbmja_agg_analysis") + " a\n"
                 + "      WHERE 1 = 1 " + where + " " + GeoService.dateSql("a.day", F) + ") p";
+        Map<String, Object> row = first(db.iemr(sql, p));
+        return row != null ? row : new LinkedHashMap<>();
+    }
+
+    /**
+     * {@link #analysisSliceReporting} by screening date summed from tbmja_agg_analysis_day: each person on their
+     * first screening day in the period; symptomatic / asymptomatic when a day of theirs in the period has it.
+     */
+    private Map<String, Object> analysisByScreeningAgg(Filters F) {
+        Map<String, Object> p = new LinkedHashMap<>();
+        String where = reporting.areaWhere(F, "a", p);
+        if (where == null) return null;
+        String in = F.to.isEmpty() ? "a.%s IS NOT NULL" : "a.%s IS NOT NULL AND a.%<s < DATE_ADD(:to, INTERVAL 1 DAY)";
+        String sql = analysisSums("p.people")
+                + "FROM (SELECT a.sex, a.age_band band, a.pos tb, a.a_tn tn, a.a_cxr cxr,\n"
+                + "             CASE WHEN " + in.formatted("sp_next") + " THEN 1 ELSE 0 END symP,\n"
+                + "             CASE WHEN " + in.formatted("sn_next") + " THEN 1 ELSE 0 END symN, a.people\n"
+                + "      FROM " + reporting.table("tbmja_agg_analysis_day") + " a\n"
+                + "      WHERE " + TbIndicatorService.firstInRange("a", F) + " " + where + ") p";
         Map<String, Object> row = first(db.iemr(sql, p));
         return row != null ? row : new LinkedHashMap<>();
     }
@@ -1167,7 +1188,9 @@ public class TbScreeningService {
      */
     private List<Map<String, Object>> weeklyAgg(Filters F) {
         Map<String, Object> p = new LinkedHashMap<>();
-        String where = reporting.aggWhere(F, "a", p);
+        // a camp-status limit: tbmja_agg_screen_week_camp, the same rows once per camp day (Reporting.areaWhere)
+        boolean camp = F.campWindows != null;
+        String where = camp ? reporting.areaWhere(F, "a", p) : reporting.aggWhere(F, "a", p);
         if (where == null) return null;
         List<Map<String, Object>> hh = weeklyHouseholdsAgg(F);
         boolean byReg = Reporting.byRegistration(F);
@@ -1184,7 +1207,7 @@ public class TbScreeningService {
                 + "                           OR (a.xpres = 0 AND a.sym = 1 AND " + firstSym + ") THEN a.people END), 0) presumptive,\n"
                 + "       COALESCE(SUM(CASE WHEN " + first + " AND a.pos = 1 THEN a.people END), 0) tbDetected,\n"
                 + "       COALESCE(SUM(CASE WHEN " + first + " AND a.pos = 1 AND a.tx = 1 THEN a.people END), 0) treated\n"
-                + "FROM " + reporting.table("tbmja_agg_screen_week") + " a\n"
+                + "FROM " + reporting.table(camp ? "tbmja_agg_screen_week_camp" : "tbmja_agg_screen_week") + " a\n"
                 + "WHERE a.basis = :wbasis\n"
                 + "  AND a.day >= " + start + "\n"
                 + "  " + where + " " + GeoService.dateSql(byReg || byScr ? "a.day" : "a.reg_day", F) + "\n"

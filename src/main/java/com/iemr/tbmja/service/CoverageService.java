@@ -687,6 +687,8 @@ public class CoverageService {
      * {@link com.iemr.tbmja.reporting.Reporting#mapWhere}, as in the TB indicators.
      */
     private Map<Integer, Long> screenedByRowFacts(int depth, Filters F, List<Map<String, Object>> rows) {
+        Map<Integer, Long> area = screenedByRowArea(depth, F, rows);
+        if (area != null) return area;
         Map<String, Object> params = new LinkedHashMap<>();
         String where = reporting.mapWhere(F, "m", params) + " " + Reporting.regDate("m", F);
         List<String> ph = new ArrayList<>();
@@ -704,6 +706,37 @@ public class CoverageService {
                 + "  " + Reporting.screenDate("sc.visit_date", F) + "\n"
                 + "  " + where + "\n"
                 + "GROUP BY " + group;
+        Map<Integer, Long> out = new java.util.HashMap<>();
+        for (Map<String, Object> r : db.iemr(sql, params)) out.put(Num.i(r.get("rid")), Num.l(r.get("screened")));
+        return out;
+    }
+
+    /**
+     * {@link #screenedByRowFacts} summed from the nightly area tables (the breakdown's "screened",
+     * TbIndicatorService.AREA_AGG): by registration date the people registered in the period with a symptom answer
+     * on any date (tbmja_agg_area_reg), else each person on their first symptom-answer day in the period
+     * (tbmja_agg_area_screen, kind 4). Null when those tables cannot answer F (Reporting.areaWhere).
+     */
+    private Map<Integer, Long> screenedByRowArea(int depth, Filters F, List<Map<String, Object>> rows) {
+        Map<String, Object> params = new LinkedHashMap<>();
+        String where = reporting.areaWhere(F, "a", params);
+        if (where == null) return null;
+        List<String> ph = new ArrayList<>();
+        int k = 0;
+        for (Map<String, Object> r : rows) {
+            params.put("rid" + k, r.get("id"));
+            ph.add(":rid" + k++);
+        }
+        String group = "a." + SCREENED_MAP_COL[depth];
+        String sql = Reporting.byRegistration(F)
+                ? "SELECT " + group + " rid, COALESCE(SUM(CASE WHEN a.sym = 1 OR a.asym = 1 THEN a.people END), 0) screened\n"
+                        + "FROM " + reporting.table("tbmja_agg_area_reg") + " a\n"
+                        + "WHERE 1 = 1 " + GeoService.dateSql("a.reg_day", F)
+                : "SELECT " + group + " rid, COALESCE(SUM(a.people), 0) screened\n"
+                        + "FROM " + reporting.table("tbmja_agg_area_screen") + " a\n"
+                        + "WHERE a.kind = 4 AND " + com.iemr.tbmja.disease.tb.TbIndicatorService.firstInRange("a", F);
+        // only areas with someone screened, as the per-person count (people not screened are in tbmja_agg_area_reg)
+        sql += "\n  AND " + group + " IN (" + String.join(",", ph) + ")\n  " + where + "\nGROUP BY " + group + "\nHAVING screened > 0";
         Map<Integer, Long> out = new java.util.HashMap<>();
         for (Map<String, Object> r : db.iemr(sql, params)) out.put(Num.i(r.get("rid")), Num.l(r.get("screened")));
         return out;

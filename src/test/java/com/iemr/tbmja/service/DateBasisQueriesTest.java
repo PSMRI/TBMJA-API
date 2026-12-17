@@ -17,6 +17,7 @@ import com.iemr.tbmja.dto.Filters;
 import com.iemr.tbmja.reporting.Reporting;
 import com.iemr.tbmja.testsupport.DashboardFixtures;
 import com.iemr.tbmja.testsupport.FakeDb;
+import com.iemr.tbmja.testsupport.FakeDb.AnyRow;
 import com.iemr.tbmja.web.PageSupport;
 
 /**
@@ -208,6 +209,13 @@ class DateBasisQueriesTest {
         screening().dashboardAnalysis(by(""));
         assertTrue(fake.ran("tbmja_agg_analysis"), fake.allSql());
         fake.calls.clear();
+        // by screening date: each person on their first screening day in the period, on the nightly day table
+        assertNotNull(screening().dashboardAnalysis(by("screening")));
+        assertTrue(fake.ran("FROM db_reporting.tbmja_agg_analysis_day a"), fake.allSql());
+        assertTrue(fake.ran("a.day >= :from"), fake.allSql());
+        // before the area tables are built: the live screening rows of the period
+        areaTablesNotBuilt();
+        fake.calls.clear();
         assertNotNull(screening().dashboardAnalysis(by("screening")));
         assertFalse(fake.ran("tbmja_agg_analysis"), fake.allSql());
         assertTrue(fake.ran("s.visit_date >= :from"), fake.allSql());
@@ -246,9 +254,24 @@ class DateBasisQueriesTest {
         assertNotNull(coverage().list(by(""), "villages", "", "", null));
         assertTrue(fake.ran("tbmja_agg_screened_village"), fake.allSql());
         fake.calls.clear();
+        // by registration date: the people registered in the period with a symptom answer, on the area table
         assertNotNull(coverage().list(by("registration"), "villages", "", "", null));
         assertFalse(fake.ran("tbmja_agg_screened_village"), fake.allSql());
+        assertTrue(fake.ran("FROM db_reporting.tbmja_agg_area_reg a\nWHERE 1 = 1 AND " + REG_DAY), fake.allSql());
+        assertTrue(fake.ran("HAVING screened > 0"), fake.allSql());
+        // a camp-status limit: each person on their first symptom-answer day in the period
+        Filters camp = by("");
+        camp.campWindows = List.of(new Filters.CampWindow(12, 4021, "2026-10-01", "2026-10-09"));
+        fake.rows = sql -> List.of(sql.contains("multi_van") ? new AnyRow("multi_van", 0L) : AnyRow.forSql(sql));
+        fake.calls.clear();
+        assertNotNull(coverage().list(camp, "villages", "", "", null));
+        assertTrue(fake.ran("FROM db_reporting.tbmja_agg_area_screen a\nWHERE a.kind = 4 AND"), fake.allSql());
+        // before the area tables are built: the person facts
+        areaTablesNotBuilt();
+        fake.calls.clear();
+        assertNotNull(coverage().list(by("registration"), "villages", "", "", null));
         assertTrue(fake.ran(REG_DATE), fake.allSql());
+        assertFalse(fake.ran("tbmja_agg_area_reg"), fake.allSql());
     }
 
     // ------------------------------------------------------------------ helpers
