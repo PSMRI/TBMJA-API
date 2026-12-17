@@ -40,6 +40,21 @@ class ReportingAreaTablesTest {
     }
 
     @Test
+    void theRunAndItsTablesAreKeptTogether() {
+        Reporting r = new Reporting(fake.db, new AppProperties());
+        Reporting.AreaTables first = r.areaTables();
+        // a new run with someone's camp days on two vans: read again, never the old run's answer under the new run
+        fake.reportingAsOf = "2026-12-11 02:00:00";
+        fake.rows = sql -> List.of(sql.contains("multi_van") ? new AnyRow("multi_van", 1L) : AnyRow.forSql(sql));
+        r.invalidate();
+        Reporting.AreaTables second = r.areaTables();
+        assertFalse(first.multiVan() && !second.multiVan());
+        assertTrue(second.multiVan());
+        assertTrue(r.areaTables().multiVan());
+        assertEquals(2, checks());
+    }
+
+    @Test
     void withoutARunOrWhenTheyCannotBeReadTheyAreNotUsed() {
         fake.reportingAsOf = null;
         assertFalse(new Reporting(fake.db, new AppProperties()).areaTables().built());

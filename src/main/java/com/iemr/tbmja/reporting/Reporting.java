@@ -264,14 +264,17 @@ public class Reporting {
     /** Whether the area tables are built, and whether anyone's camp days are on more than one van. */
     record AreaTables(boolean built, boolean multiVan) { }
 
-    private volatile String areaRun;
-    private volatile AreaTables area = new AreaTables(false, false);
+    /** The live run's {@link AreaTables}, with the run they belong to: one value, so they are read and set together. */
+    record AreaCache(String run, AreaTables tables) { }
+
+    private volatile AreaCache areaCache;
 
     /** {@link AreaTables} of the live run, read once per run. */
     AreaTables areaTables() {
         String run = liveRun();
         if (run == null) return new AreaTables(false, false);
-        if (run.equals(areaRun)) return area;
+        AreaCache known = areaCache;
+        if (known != null && run.equals(known.run())) return known.tables();
         AreaTables t;
         try {
             boolean built = publishedCheck(run, ReportingProfileSql.AREA_TABLES);
@@ -282,8 +285,7 @@ public class Reporting {
             Log.warn("reporting.area_tables_unavailable", Log.err(err));
             return new AreaTables(false, false);
         }
-        area = t;
-        areaRun = run;
+        areaCache = new AreaCache(run, t);
         return t;
     }
 
