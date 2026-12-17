@@ -84,7 +84,7 @@ class CampControllerMopUpFiltersTest {
 
         AtomicReference<Filters> campListF = new AtomicReference<>();
         CampService camps = mock(CampService.class);
-        when(camps.campList(any(), any(), any(), anyInt())).thenAnswer(inv -> {
+        when(camps.campList(any(), any(), any(), anyInt(), any())).thenAnswer(inv -> {
             campListF.set(inv.getArgument(0));
             BiFunction<Set<Integer>, Integer, Long> count = inv.getArgument(1);
             BiFunction<Set<Integer>, Integer, List<Map<String, Object>>> list = inv.getArgument(2);

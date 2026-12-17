@@ -70,6 +70,11 @@ public class Reporting {
 
     /** When the db_reporting data was taken, or null when it is not in use. */
     public String asOf() {
+        return liveRun();
+    }
+
+    /** {@link #asOf}, for the checks here: which run the tables are from (asOf is the answers' own reading). */
+    private String liveRun() {
         return ready() ? asOf : null;
     }
 
@@ -222,6 +227,111 @@ public class Reporting {
      */
     public String aggWhere(Filters F, String a, Map<String, Object> params) {
         if (F.campWindows != null) return null;
+        if (!published(AGG_TABLES)) return null;
+        return placeAndTeam(F, a, params);
+    }
+
+    /**
+     * The pre-computed tables read with {@link #aggWhere}. Until the last successful nightly run has published them
+     * all (after an upgrade they are missing, or empty while the first run builds them) their readers run the
+     * per-person queries, which read that run's data.
+     */
+    static final List<String> AGG_TABLES = List.of("tbmja_agg_screen_day", "tbmja_agg_reg_day", "tbmja_agg_analysis",
+            "tbmja_agg_matrix_day", "tbmja_agg_unscreened", "tbmja_agg_household_day", "tbmja_agg_screen_week");
+
+    /**
+     * {@link #aggWhere} on the pre-computed area tables (tbmja_agg_area_screen, tbmja_agg_area_reg; alias a), which
+     * also hold the camp-status limit: a person has a row per camp day (ReportingProfileSql.campEvents), so without
+     * a limit only their first (camp_first = 1) counts, and with one the row of their first day in a matching camp's
+     * window. Null, so the caller runs its per-person query, until a successful nightly run has published these tables, or when
+     * someone's camp days are on more than one van (they could then match two camps).
+     */
+    public String areaWhere(Filters F, String a, Map<String, Object> params) {
+        AreaTables t = areaTables();
+        if (!t.built() || (F.campWindows != null && t.multiVan())) return null;
+        String where = placeAndTeam(F, a, params);
+        if (F.campWindows == null) return where + " AND " + a + ".camp_first = 1";
+        if (F.campWindows.isEmpty()) return "AND 1 = 0";
+        List<String> ors = new ArrayList<>();
+        for (int i = 0; i < F.campWindows.size(); i++) {
+            ors.add("(" + a + ".camp_van = :cv" + i + " AND " + a + ".village_id = :cvl" + i
+                    + " AND " + a + ".camp_day >= :cs" + i + " AND " + a + ".camp_day < DATE_ADD(:ce" + i + ", INTERVAL 1 DAY)"
+                    + " AND (" + a + ".camp_prev IS NULL OR " + a + ".camp_prev < :cs" + i + "))");
+        }
+        return where + " AND (" + String.join("\n    OR ", ors) + ")";
+    }
+
+    /** Whether the area tables are built, and whether anyone's camp days are on more than one van. */
+    record AreaTables(boolean built, boolean multiVan) { }
+
+    /** The live run's {@link AreaTables}, with the run they belong to: one value, so they are read and set together. */
+    record AreaCache(String run, AreaTables tables) { }
+
+    private volatile AreaCache areaCache;
+
+    /** {@link AreaTables} of the live run, read once per run. */
+    AreaTables areaTables() {
+        String run = liveRun();
+        if (run == null) return new AreaTables(false, false);
+        AreaCache known = areaCache;
+        if (known != null && run.equals(known.run())) return known.tables();
+        AreaTables t;
+        try {
+            boolean built = publishedCheck(run, ReportingProfileSql.AREA_TABLES);
+            boolean multi = built && Num.l(db.first("SELECT COUNT(*) multi_van FROM (SELECT 1 FROM "
+                    + table("tbmja_fact_camp_event") + " WHERE camp_multi = 1 LIMIT 1) x", Map.of()).get("multi_van")) > 0;
+            t = new AreaTables(built, multi);
+        } catch (RuntimeException err) {
+            Log.warn("reporting.area_tables_unavailable", Log.err(err));
+            return new AreaTables(false, false);
+        }
+        areaCache = new AreaCache(run, t);
+        return t;
+    }
+
+    /** The live run's published sets of tables ({@link #published}), by "run|names"; only the live run's are kept. */
+    private final Map<String, Boolean> publishedByRun = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * True when the live run (the last successful one, {@link #asOf}) built and swapped in every table of
+     * {@code names}: its row counts (tbmja_etl_run_log.row_counts) hold their fill steps. A table the nightly run
+     * creates by itself (ReportingProfileSql) exists, empty, from the moment a run starts until that run swaps it;
+     * after an upgrade that is the first run, so its rows are not the live data until that run succeeds. A table a
+     * successful run published may be empty: that is its data. Read once per run; false (not kept) when unreadable.
+     */
+    public boolean published(List<String> names) {
+        String run = liveRun();
+        if (run == null) return false;
+        String key = run + "|" + String.join(",", names);
+        Boolean known = publishedByRun.get(key);
+        if (known != null) return known;
+        boolean pub;
+        try {
+            pub = publishedCheck(run, names);
+        } catch (RuntimeException err) {
+            Log.warn("reporting.published_unavailable", Log.err(err));
+            return false;
+        }
+        publishedByRun.keySet().removeIf(k -> !k.startsWith(run + "|"));
+        publishedByRun.put(key, pub);
+        return pub;
+    }
+
+    private boolean publishedCheck(String run, List<String> names) {
+        Map<String, Object> params = new LinkedHashMap<>();
+        List<String> paths = new ArrayList<>();
+        for (String n : names) {
+            paths.add(":t" + params.size());
+            params.put("t" + params.size(), "$.\"" + n + "\"");
+        }
+        Map<String, Object> r = db.first("SELECT COALESCE(JSON_CONTAINS_PATH(row_counts, 'all', " + String.join(", ", paths)
+                + "), 0) tables_published\nFROM " + table("tbmja_etl_run_log")
+                + "\nWHERE status = 'SUCCESS' AND started_at = (SELECT MAX(started_at) FROM " + table("tbmja_etl_run_log")
+                + " WHERE status = 'SUCCESS')\nORDER BY id DESC LIMIT 1", params);
+        return Num.l(r.get("tables_published")) > 0;
+    }
+
+    private String placeAndTeam(Filters F, String a, Map<String, Object> params) {
         params.putAll(GeoService.filterParams(F));
         if (F.denyGeo) return "AND 1 = 0";
         List<String> parts = new ArrayList<>();

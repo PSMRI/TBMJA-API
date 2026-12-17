@@ -124,6 +124,32 @@ class ReportingEtlTest {
     }
 
     @Test
+    void aSwapBlockedByAnOpenTransactionWaitsBrieflyAndRetries() {
+        jdbc.rows = this::healthy;
+        java.util.concurrent.atomic.AtomicInteger renames = new java.util.concurrent.atomic.AtomicInteger();
+        jdbc.failCode = ReportingEtlJob.ER_LOCK_WAIT_TIMEOUT;
+        jdbc.failOn = sql -> sql.startsWith("RENAME TABLE") && renames.incrementAndGet() <= 2;
+        ReportingEtlJob j = job();
+        j.swapPauseMs = 0;
+        j.run("manual");
+        assertEquals("SUCCESS", finalStatus());
+        assertEquals(3, jdbc.matching("RENAME TABLE").size(), "two lock timeouts, then the swap");
+        assertTrue(jdbc.ran("SET SESSION lock_wait_timeout = " + ReportingEtlJob.SWAP_LOCK_WAIT_S), "each attempt waits briefly");
+    }
+
+    @Test
+    void aSwapStillBlockedAfterEveryAttemptIsAFailedRun() {
+        jdbc.rows = this::healthy;
+        jdbc.failCode = ReportingEtlJob.ER_LOCK_WAIT_TIMEOUT;
+        jdbc.failOn = sql -> sql.startsWith("RENAME TABLE");
+        ReportingEtlJob j = job();
+        j.swapPauseMs = 0;
+        j.run("manual");
+        assertEquals("FAILED", finalStatus());
+        assertEquals(ReportingEtlJob.SWAP_ATTEMPTS, jdbc.matching("RENAME TABLE").size());
+    }
+
+    @Test
     void aFailingSwapIsAFailedRun() {
         jdbc.rows = this::healthy;
         jdbc.failOn = sql -> sql.startsWith("RENAME TABLE");
@@ -160,10 +186,70 @@ class ReportingEtlTest {
     }
 
     @Test
-    void startupRunsOnlyWhenNoRunEverSucceeded() {
+    void startupAndRetrySkipWhenARunSucceededInTheLastDay() {
         jdbc.rows = sql -> sql.contains("tbmja_etl_run_log WHERE status") ? rows(new Object[] {2}) : healthy(sql);
         job().run("startup");
+        job().run("retry");
         assertFalse(jdbc.ran("tbmja_etl_run_log (trigger_type"));
+        assertEquals(2, jdbc.matching("finished_at > NOW() - INTERVAL " + ReportingEtlJob.CATCH_UP_HOURS + " HOUR").size(),
+                "a success in the last day, not any success ever");
+    }
+
+    @Test
+    void startupAndRetryCatchUpAMissedNight() {
+        // no success in the last day (app down at 2 AM, or the nightly run failed): the run goes ahead
+        jdbc.rows = this::healthy;
+        job().run("startup");
+        assertEquals("SUCCESS", finalStatus());
+        jdbc.ran.clear();
+        job().run("retry");
+        assertEquals("SUCCESS", finalStatus());
+        assertTrue(jdbc.ran("VALUES (?, 'RUNNING', ?, ?)"));
+    }
+
+    @Test
+    void theRetryIsScheduledEarlyEachMorning() throws Exception {
+        assertEquals("0 0 3-7 * * *", ReportingEtlJob.RETRY_CRON);
+        java.lang.reflect.Method m = ReportingEtlJob.class.getMethod("retry");
+        org.springframework.scheduling.annotation.Scheduled s = m.getAnnotation(org.springframework.scheduling.annotation.Scheduled.class);
+        assertEquals(ReportingEtlJob.RETRY_CRON, s.cron());
+        assertEquals(ReportingEtlJob.ZONE, s.zone());
+        jdbc.rows = this::healthy;
+        ReportingEtlJob j = job();
+        j.retry();
+        for (int i = 0; i < 200 && !jdbc.ran("RELEASE_LOCK"); i++) Thread.sleep(25);
+        assertTrue(jdbc.ran("RELEASE_LOCK"), "the retry ran on its own thread");
+    }
+
+    @Test
+    void runsLeftRunningAreMarkedFailedByTheNextRun() {
+        jdbc.rows = this::healthy;
+        job().run("manual");
+        List<JdbcFake.Ran> abandoned = jdbc.matching("error = 'abandoned: the app stopped before the run finished' WHERE status = 'RUNNING'");
+        assertEquals(1, abandoned.size());
+        assertTrue(abandoned.get(0).sql().startsWith("UPDATE " + R + ".tbmja_etl_run_log SET finished_at = NOW(3), status = 'FAILED'"));
+        assertEquals("SUCCESS", finalStatus(), "this run is not touched: it is inserted after the clean-up");
+        // also on a run that is then skipped: the lock is held, so no run is alive
+        jdbc.ran.clear();
+        jdbc.rows = sql -> sql.contains("tbmja_etl_run_log WHERE status") ? rows(new Object[] {1}) : healthy(sql);
+        job().run("nightly");
+        assertTrue(jdbc.ran("WHERE status = 'RUNNING'"));
+        assertFalse(jdbc.ran("tbmja_etl_run_log (trigger_type"));
+    }
+
+    @Test
+    void aFailedCleanUpOfOldRunsDoesNotStopTheRun() {
+        jdbc.rows = this::healthy;
+        jdbc.failOn = sql -> sql.contains("WHERE status = 'RUNNING'");
+        job().run("manual");
+        assertEquals("SUCCESS", finalStatus());
+    }
+
+    @Test
+    void anotherInstanceBuildingLeavesItsRunningRowAlone() {
+        jdbc.rows = sql -> sql.contains("GET_LOCK") ? rows(new Object[] {0}) : healthy(sql);
+        job().run("nightly");
+        assertFalse(jdbc.ran("WHERE status = 'RUNNING'"), "without the lock a RUNNING row may be a live run");
     }
 
     @Test
@@ -285,6 +371,28 @@ class ReportingEtlTest {
         assertTrue(first.shape().contains(R + ".tbmja_fact_ben_map_new") && first.shape().contains(R + ".tbmja_fact_ben_household_new"));
         assertTrue(first.keys().contains("ADD PRIMARY KEY (household_id)"));
         assertTrue(ReportingProfileSql.NAMES.contains("tbmja_fact_household_first"));
+        // households summed: each household once, on its first member, the agg people (no Assam, van set)
+        ReportingProfileSql.Derived hhDay = tables.stream().filter(t -> t.name().equals("tbmja_agg_household_day")).findFirst().orElseThrow();
+        assertTrue(hhDay.shape().contains(R + ".tbmja_fact_household_first_new hf"), hhDay.shape());
+        assertTrue(hhDay.shape().contains(R + ".tbmja_stg_ben_agg g ON g.ben_reg_id = hf.ben_reg_id"), hhDay.shape());
+        assertTrue(hhDay.shape().contains("m.perm_village") && hhDay.shape().contains("COUNT(*) households"), hhDay.shape());
+        assertTrue(hhDay.fill().get(0).sql().startsWith("INSERT INTO " + R + ".tbmja_agg_household_day_new"));
+        // weekly summed: the three week bases, live rows only, the previous day in the same week
+        ReportingProfileSql.Derived week = tables.stream().filter(t -> t.name().equals("tbmja_agg_screen_week")).findFirst().orElseThrow();
+        String w = week.shape();
+        assertTrue(w.contains("SELECT 'D' basis") && w.contains("SELECT 'S'") && w.contains("SELECT 'R'"), w);
+        assertTrue(w.contains("COALESCE(DATE(sc.visit_date), g.day)"), w);
+        assertTrue(w.contains("sc.del0 = 1"), w);
+        assertTrue(w.contains("LAG(x.day) OVER (PARTITION BY x.basis, x.ben_reg_id, YEARWEEK(x.day, 1) ORDER BY x.day) prev_in_week"), w);
+        assertTrue(w.contains("ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) prev_sym"), w);
+        assertTrue(w.contains("CASE WHEN y.basis = 'D' THEN g.day END reg_day"), w);
+        int weeks = com.iemr.tbmja.support.Limits.WEEKLY_WEEKS;
+        assertTrue(w.contains("WHERE y.day >= DATE_SUB(CURDATE(), INTERVAL " + (weeks + 1) + " WEEK)"), w);
+        assertTrue(w.contains(">= DATE_SUB(CURDATE(), INTERVAL " + (weeks + 2) + " WEEK)"), w);
+        assertEquals("INSERT INTO " + R + ".tbmja_agg_screen_week_new\n" + w, week.fill().get(0).sql());
+        assertTrue(week.keys().contains("ADD KEY ix_scrweek_day (basis, day)"));
+        assertTrue(ReportingProfileSql.NAMES.containsAll(List.of("tbmja_agg_household_day", "tbmja_agg_screen_week")));
+        assertTrue(ReportingEtlSql.swapped().containsAll(List.of("tbmja_agg_household_day", "tbmja_agg_screen_week")));
         for (ReportingProfileSql.Derived d : tables) {
             assertFalse(ReportingProfileSql.prepare(R, d).isEmpty());
             assertFalse(d.fill().isEmpty());

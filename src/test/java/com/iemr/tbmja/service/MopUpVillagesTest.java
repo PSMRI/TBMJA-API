@@ -43,7 +43,7 @@ class MopUpVillagesTest {
     /** Village breakdown rows: 4021 50%, 4022 90%, 4023 20%, 4024 nobody registered (coverage null). */
     private void villageBreakdown() {
         fake.rows = sql -> {
-            if (sql.contains("COUNT(*) enumerated")) {
+            if (sql.contains("COUNT(*) enumerated") || sql.contains("SUM(x.enumerated) enumerated")) {
                 return List.of(area(4021, 100, 50), area(4022, 100, 90), area(4023, 100, 20), area(4024, 0, 0));
             }
             if (sql.contains("m_nikshay_village") && sql.contains("name")) {

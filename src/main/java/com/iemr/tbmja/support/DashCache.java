@@ -30,10 +30,10 @@ public class DashCache {
     public static final TypeReference<Map<String, Object>> MAP = new TypeReference<>() { };
 
     /**
-     * How long a dashboard answer is kept: one hour. Answers come from db_reporting, which changes only at the
-     * nightly run, and that run empties the cache when it finishes.
+     * How long a dashboard answer is kept: 26 hours. Answers come from db_reporting, which changes only at the
+     * nightly run, and that run empties the cache when it finishes; the 2 hours over a day cover a late run.
      */
-    static final long DASH_TTL_MS = 3_600_000L;
+    static final long DASH_TTL_MS = 26 * 3_600_000L;
 
     private final StringRedisTemplate redis;
     private final ObjectMapper json;

@@ -161,7 +161,7 @@ class DashboardEndpointsTest {
     /** Village breakdown rows: 4021 Kothrud 50 of 100 screened, 4022 "Baner, East" 90 of 100. */
     private void villageRows() {
         fake.rows = sql -> {
-            if (sql.contains("COUNT(*) enumerated")) {
+            if (sql.contains("COUNT(*) enumerated") || sql.contains("SUM(x.enumerated) enumerated")) {
                 return List.of(area(4021, 100, 50), area(4022, 100, 90));
             }
             if (sql.contains("m_nikshay_village") && sql.contains("name")) {

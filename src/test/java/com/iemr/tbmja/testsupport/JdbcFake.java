@@ -26,6 +26,8 @@ public final class JdbcFake {
     public final List<Ran> ran = new java.util.concurrent.CopyOnWriteArrayList<>();
     public Function<String, List<Object[]>> rows = sql -> List.<Object[]>of(new Object[] {1});
     public Predicate<String> failOn = sql -> false;
+    /** The vendor error code of the SQLException {@link #failOn} raises (MySQL's, e.g. 1205 lock wait timeout). */
+    public int failCode = 0;
     public boolean connectionFails = false;
     /** Typed mode: every row read by column answers a plausible value of the type asked for (row mappers). */
     public boolean typed = false;
@@ -93,7 +95,7 @@ public final class JdbcFake {
 
     private void record(String sql, List<Object> params) throws SQLException {
         ran.add(new Ran(sql, new ArrayList<>(params)));
-        if (failOn.test(sql)) throw new SQLException("boom on " + sql.substring(0, Math.min(40, sql.length())));
+        if (failOn.test(sql)) throw new SQLException("boom on " + sql.substring(0, Math.min(40, sql.length())), "HY000", failCode);
     }
 
     private ResultSet resultSet(List<Object[]> data) {

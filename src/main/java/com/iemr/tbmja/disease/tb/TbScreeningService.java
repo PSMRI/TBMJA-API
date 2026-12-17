@@ -675,17 +675,40 @@ public class TbScreeningService {
         return row != null ? row : new LinkedHashMap<>();
     }
 
-    /** {@link #analysisSliceReporting} as SUMs over tbmja_agg_analysis. Null with a camp-window limit. */
+    /**
+     * {@link #analysisSliceReporting} as SUMs over tbmja_agg_analysis. With a camp-window limit over
+     * tbmja_agg_analysis_camp; by screening date over tbmja_agg_analysis_day.
+     */
     Map<String, Object> analysisSliceAgg(Filters F) {
-        // the table is per registration day: dateBasis=screening reads the per-person rows
-        if (Reporting.byScreening(F)) return null;
+        if (Reporting.byScreening(F)) return analysisByScreeningAgg(F);
         Map<String, Object> p = new LinkedHashMap<>();
-        String where = reporting.aggWhere(F, "a", p);
+        // a camp-status limit: tbmja_agg_analysis_camp, the same rows once per camp day (Reporting.areaWhere)
+        boolean camp = F.campWindows != null;
+        String where = camp ? reporting.areaWhere(F, "a", p) : reporting.aggWhere(F, "a", p);
         if (where == null) return null;
         String sql = analysisSums("p.people")
                 + "FROM (SELECT a.sex, a.age_band band, a.pos tb, a.a_tn tn, a.a_cxr cxr, a.sym_p symP, a.sym_n symN, a.people\n"
-                + "      FROM " + reporting.table("tbmja_agg_analysis") + " a\n"
+                + "      FROM " + reporting.table(camp ? "tbmja_agg_analysis_camp" : "tbmja_agg_analysis") + " a\n"
                 + "      WHERE 1 = 1 " + where + " " + GeoService.dateSql("a.day", F) + ") p";
+        Map<String, Object> row = first(db.iemr(sql, p));
+        return row != null ? row : new LinkedHashMap<>();
+    }
+
+    /**
+     * {@link #analysisSliceReporting} by screening date summed from tbmja_agg_analysis_day: each person on their
+     * first screening day in the period; symptomatic / asymptomatic when a day of theirs in the period has it.
+     */
+    private Map<String, Object> analysisByScreeningAgg(Filters F) {
+        Map<String, Object> p = new LinkedHashMap<>();
+        String where = reporting.areaWhere(F, "a", p);
+        if (where == null) return null;
+        String in = F.to.isEmpty() ? "a.%s IS NOT NULL" : "a.%s IS NOT NULL AND a.%<s < DATE_ADD(:to, INTERVAL 1 DAY)";
+        String sql = analysisSums("p.people")
+                + "FROM (SELECT a.sex, a.age_band band, a.pos tb, a.a_tn tn, a.a_cxr cxr,\n"
+                + "             CASE WHEN " + in.formatted("sp_next") + " THEN 1 ELSE 0 END symP,\n"
+                + "             CASE WHEN " + in.formatted("sn_next") + " THEN 1 ELSE 0 END symN, a.people\n"
+                + "      FROM " + reporting.table("tbmja_agg_analysis_day") + " a\n"
+                + "      WHERE " + TbIndicatorService.firstInRange("a", F) + " " + where + ") p";
         Map<String, Object> row = first(db.iemr(sql, p));
         return row != null ? row : new LinkedHashMap<>();
     }
@@ -791,7 +814,8 @@ public class TbScreeningService {
     }
 
     private Map<String, Object> computeHouseholdBreakdown(Filters F, boolean detail, int page) {
-        Map<String, Object> fast = reporting.attempt("householdBreakdown", () -> householdReporting(F, detail, page));
+        Map<String, Object> fast = reporting.attempt("householdBreakdown.agg", () -> aggOrNull("households", () -> householdAgg(F, detail, page)));
+        if (fast == null) fast = reporting.attempt("householdBreakdown", () -> householdReporting(F, detail, page));
         if (fast != null) return fast;
         SqlPart geo = personFilter(F);
         Map<String, Object> empty = params("total", 0L, "days", 0L, "latest", "", "villages", 0L, "teams", 0L, "rows", new ArrayList<>());
@@ -899,10 +923,12 @@ public class TbScreeningService {
     }
 
     /**
-     * Runs a household query with tbmja_fact_household_first, and again without it when it fails: the table is built
-     * by the nightly run, so it is missing until the first run after this code is deployed.
+     * Runs a household query with tbmja_fact_household_first once a successful nightly run has published it (until
+     * then it is missing, or empty while the first run after this code is deployed builds it), else without it; and
+     * again without it when it fails.
      */
     <T> T withFirstMember(java.util.function.Function<Boolean, T> query) {
+        if (!reporting.published(List.of("tbmja_fact_household_first"))) return query.apply(false);
         try {
             return query.apply(true);
         } catch (RuntimeException err) {
@@ -1009,12 +1035,14 @@ public class TbScreeningService {
 
     /**
      * "FROM tbmja_agg_reg_day a WHERE ..." for F: registered people pre-computed per area, van set and
-     * registration day ({@link #reportingRegFrom} summed). Null when F needs the per-person table (camp window).
+     * registration day ({@link #reportingRegFrom} summed). With a camp-window limit over tbmja_agg_reg_area; null when that table cannot answer F.
      */
     private String regAggFrom(Filters F, Map<String, Object> p) {
-        String where = reporting.aggWhere(F, "a", p);
+        // a camp-status limit: tbmja_agg_reg_area, the same rows once per camp day (Reporting.areaWhere)
+        boolean camp = F.campWindows != null;
+        String where = camp ? reporting.areaWhere(F, "a", p) : reporting.aggWhere(F, "a", p);
         if (where == null) return null;
-        return "FROM " + reporting.table("tbmja_agg_reg_day") + " a\n"
+        return "FROM " + reporting.table(camp ? "tbmja_agg_reg_area" : "tbmja_agg_reg_day") + " a\n"
                 + "WHERE 1 = 1 " + where + " " + GeoService.dateSql("a.day", F);
     }
 
@@ -1081,6 +1109,112 @@ public class TbScreeningService {
                 + ", " + dashed("m.team_name", "team") + ", COUNT(DISTINCT h.household_id) n";
         reportingPage(out, groupFrom, cols, p, page, "state", "district", "block", "village", "team");
         return out;
+    }
+
+    /**
+     * Runs a query on a nightly agg table (tbmja_agg_household_day, tbmja_agg_screen_week); null, so the caller runs
+     * its per-person query, when it fails: those tables are built by the nightly run, so they are missing until the
+     * first run after this code is deployed.
+     */
+    <T> T aggOrNull(String what, java.util.function.Supplier<T> query) {
+        try {
+            return query.get();
+        } catch (RuntimeException err) {
+            Map<String, Object> f = new LinkedHashMap<>(com.iemr.tbmja.support.Log.err(err));
+            f.put("what", what);
+            com.iemr.tbmja.support.Log.warn("reporting.agg_fallback", f);
+            return null;
+        }
+    }
+
+    /**
+     * "FROM tbmja_agg_household_day a WHERE ..." for F: households pre-counted per first member's registration day,
+     * area, van set and team ({@link #householdFrom} summed). With a camp-window limit over tbmja_agg_household_camp; null when that table cannot answer F.
+     */
+    private String householdAggFrom(Filters F, Map<String, Object> p) {
+        // a camp-status limit: tbmja_agg_household_camp, the first member once per camp day (Reporting.areaWhere)
+        boolean camp = F.campWindows != null;
+        String where = camp ? reporting.areaWhere(F, "a", p) : reporting.aggWhere(F, "a", p);
+        if (where == null) return null;
+        return "FROM " + reporting.table(camp ? "tbmja_agg_household_camp" : "tbmja_agg_household_day") + " a\n"
+                + "WHERE 1 = 1 " + where + " " + GeoService.dateSql("a.day", F);
+    }
+
+    /** {@link #householdReporting} summed from tbmja_agg_household_day; null when F needs the per-person tables. */
+    private Map<String, Object> householdAgg(Filters F, boolean detail, int page) {
+        Map<String, Object> p = new LinkedHashMap<>();
+        String from = householdAggFrom(F, p);
+        if (from == null) return null;
+        Map<String, Object> sum = first(db.iemr("""
+                SELECT COALESCE(SUM(a.households), 0) n,
+                       COUNT(DISTINCT a.day) days,
+                       MAX(a.day) latest,
+                       COUNT(DISTINCT NULLIF(TRIM(a.perm_village),'')) villages,
+                       COUNT(DISTINCT a.team_van_id) teams
+                """ + from, p));
+        Map<String, Object> out = params(
+                "total", Num.l(get(sum, "n")),
+                "days", Num.l(get(sum, "days")),
+                "latest", Fmt.asDay(get(sum, "latest")),
+                "villages", Num.l(get(sum, "villages")),
+                "teams", Num.l(get(sum, "teams")),
+                "rows", new ArrayList<>());
+        if (!detail) return out;
+        String groupFrom = from + "\n  AND a.day IS NOT NULL\n"
+                + "GROUP BY a.day, a.perm_state, a.perm_district, a.perm_sub_district, a.perm_village, a.team_name";
+        String cols = "a.day d, " + dashed("a.perm_state", "state") + ", " + dashed("a.perm_district", "district")
+                + ", " + dashed("a.perm_sub_district", "block") + ", " + dashed("a.perm_village", "village")
+                + ", " + dashed("a.team_name", "team") + ", SUM(a.households) n";
+        reportingPage(out, groupFrom, cols, p, page, "state", "district", "block", "village", "team");
+        return out;
+    }
+
+    /** Households per registration week from tbmja_agg_household_day ({@link #weeklyHouseholdsReporting} summed). */
+    private List<Map<String, Object>> weeklyHouseholdsAgg(Filters F) {
+        Map<String, Object> p = new LinkedHashMap<>();
+        String from = householdAggFrom(F, p);
+        if (from == null) return null;
+        return db.iemr("SELECT YEARWEEK(a.day, 1) yw, MIN(a.day) weekStart, SUM(a.households) n\n"
+                + from + "\n  AND a.day >= DATE_SUB(CURDATE(), INTERVAL " + Limits.WEEKLY_WEEKS + " WEEK)\n"
+                + "GROUP BY YEARWEEK(a.day, 1)\nORDER BY yw DESC\nLIMIT " + Limits.WEEKLY_WEEKS, p);   // newest weeks
+    }
+
+    /**
+     * {@link #weeklyReporting} summed from tbmja_agg_screen_week; null when F needs the per-person tables. Rows of the
+     * request's basis (as weeklyReporting picks its date); a person counts once a week, on the row in the range whose
+     * previous day that week (prev_in_week) is before the range starts: the chart's first week day, and with
+     * dateBasis=screening also from. Presumptive: the person's X-ray says so (xpres) on that row, else their first
+     * symptomatic day of the week in the range (prev_sym).
+     */
+    private List<Map<String, Object>> weeklyAgg(Filters F) {
+        Map<String, Object> p = new LinkedHashMap<>();
+        // a camp-status limit: tbmja_agg_screen_week_camp, the same rows once per camp day (Reporting.areaWhere)
+        boolean camp = F.campWindows != null;
+        String where = camp ? reporting.areaWhere(F, "a", p) : reporting.aggWhere(F, "a", p);
+        if (where == null) return null;
+        List<Map<String, Object>> hh = weeklyHouseholdsAgg(F);
+        boolean byReg = Reporting.byRegistration(F);
+        boolean byScr = Reporting.byScreening(F);
+        p.put("wbasis", byReg ? "R" : byScr ? "S" : "D");
+        String start = "DATE_SUB(CURDATE(), INTERVAL " + Limits.WEEKLY_WEEKS + " WEEK)";
+        String fromCut = byScr && !F.from.isEmpty() ? " OR %s < :from" : "";
+        String first = "(a.prev_in_week IS NULL OR a.prev_in_week < " + start + fromCut.formatted("a.prev_in_week") + ")";
+        String firstSym = "(a.prev_sym IS NULL OR a.prev_sym < " + start + fromCut.formatted("a.prev_sym") + ")";
+        String sql = "SELECT YEARWEEK(a.day, 1) yw, MIN(a.day) weekStart,\n"
+                + "       COALESCE(SUM(CASE WHEN " + first + " THEN a.people END), 0) n,\n"
+                + "       COALESCE(SUM(CASE WHEN " + first + " AND a.cxr = 1 THEN a.people END), 0) cxr,\n"
+                + "       COALESCE(SUM(CASE WHEN (a.xpres = 1 AND " + first + ")\n"
+                + "                           OR (a.xpres = 0 AND a.sym = 1 AND " + firstSym + ") THEN a.people END), 0) presumptive,\n"
+                + "       COALESCE(SUM(CASE WHEN " + first + " AND a.pos = 1 THEN a.people END), 0) tbDetected,\n"
+                + "       COALESCE(SUM(CASE WHEN " + first + " AND a.pos = 1 AND a.tx = 1 THEN a.people END), 0) treated\n"
+                + "FROM " + reporting.table(camp ? "tbmja_agg_screen_week_camp" : "tbmja_agg_screen_week") + " a\n"
+                + "WHERE a.basis = :wbasis\n"
+                + "  AND a.day >= " + start + "\n"
+                + "  " + where + " " + GeoService.dateSql(byReg || byScr ? "a.day" : "a.reg_day", F) + "\n"
+                + "GROUP BY YEARWEEK(a.day, 1)\nORDER BY yw DESC\nLIMIT " + Limits.WEEKLY_WEEKS;   // newest weeks; withHouseholds sorts
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> r : db.iemr(sql, p)) out.add(weekRow(r));
+        return withHouseholds(out, hh);
     }
 
     /** {@link #computeWeeklyScreened} from db_reporting. */
@@ -1204,19 +1338,25 @@ public class TbScreeningService {
     /**
      * {@link #matrixReporting} as SUMs over tbmja_agg_matrix_day: each person on their first day in the period,
      * aged on it; a symptom answer (sym: 1.0, sympt: sympotomatic 'Yes') in the period = their next such day is on
-     * or before to. Presumptive (1.2) = sympt in the period OR a.xpres. Null with a camp-window limit.
+     * or before to. Presumptive (1.2) = sympt in the period OR a.xpres. By registration date or with a camp-window
+     * limit the same over tbmja_agg_person_day; null when that table cannot answer F (Reporting.areaWhere).
      */
     Map<String, Object> matrixAgg(Filters F) {
-        // the table is per screening day: dateBasis=registration reads the per-person rows
-        if (Reporting.byRegistration(F)) return null;
         Map<String, Object> p = new LinkedHashMap<>();
-        String where = reporting.aggWhere(F, "a", p);
+        boolean byReg = Reporting.byRegistration(F);
+        // by registration date or with a camp-status limit: tbmja_agg_person_day (ReportingProfileSql.personDay)
+        boolean area = byReg || F.campWindows != null;
+        String where = area ? reporting.areaWhere(F, "a", p) : reporting.aggWhere(F, "a", p);
         if (where == null) return null;
-        boolean dated = !F.from.isEmpty() || !F.to.isEmpty();
+        // by registration date: each person registered in the period once, on their first row, all their days
+        boolean dated = !byReg && (!F.from.isEmpty() || !F.to.isEmpty());
         String band = dated ? "a.age_band" : "a.f_age_band";
-        java.util.function.Function<String, String> inPeriod = col -> dated
+        java.util.function.Function<String, String> next = col -> dated
                 ? "(a." + col + "_next IS NOT NULL" + (F.to.isEmpty() ? "" : " AND a." + col + "_next < DATE_ADD(:to, INTERVAL 1 DAY)") + ")"
                 : "a.f_" + col + " = 1";
+        // a symptom answer (sym) and sympotomatic 'Yes' (sympt): on tbmja_agg_person_day sym is "sym or asym"
+        java.util.function.Function<String, String> inPeriod = !area ? next
+                : col -> "sym".equals(col) ? "(" + next.apply("sym") + " OR " + next.apply("asym") + ")" : next.apply("sym");
         List<String> sums = new ArrayList<>();
         for (String[] row : MATRIX_ROWS) {
             String k = row[0];
@@ -1229,9 +1369,10 @@ public class TbScreeningService {
             sums.add(sum.formatted(" AND " + inPeriod.apply("sym"), "cxrEl"));
             sums.add(sum.formatted(" AND (a.xpres = 1 OR " + inPeriod.apply("sympt") + ")", "tnEl"));
         }
+        String rows = byReg ? "a.first = 1 " + GeoService.dateSql("a.reg_day", F) : TbIndicatorService.firstInRange("a", F);
         String sql = "SELECT " + String.join(",\n       ", sums) + "\n"
-                + "FROM " + reporting.table("tbmja_agg_matrix_day") + " a\n"
-                + "WHERE " + TbIndicatorService.firstInRange("a", F) + " " + where;
+                + "FROM " + reporting.table(area ? "tbmja_agg_person_day" : "tbmja_agg_matrix_day") + " a\n"
+                + "WHERE " + rows + " " + where;
         Map<String, Object> rec = first(db.iemr(sql, p));
         return rec == null ? new LinkedHashMap<>() : rec;
     }
@@ -1261,7 +1402,8 @@ public class TbScreeningService {
     }
 
     private List<Map<String, Object>> computeWeeklyScreened(Filters F) {
-        List<Map<String, Object>> fast = reporting.attempt("weeklyScreened", () -> weeklyReporting(F));
+        List<Map<String, Object>> fast = reporting.attempt("weeklyScreened.agg", () -> aggOrNull("weekly", () -> weeklyAgg(F)));
+        if (fast == null) fast = reporting.attempt("weeklyScreened", () -> weeklyReporting(F));
         if (fast != null) return fast;
         SqlPart geo = personFilter(F);
         try {
@@ -1534,15 +1676,28 @@ public class TbScreeningService {
 
     /**
      * {@link #unscreenedReporting} as SUMs over tbmja_agg_unscreened: registered rows (reg = 1) minus the
-     * screened ones (first symptom-answer day in the period). Null with a camp-window limit.
+     * screened ones (first symptom-answer day in the period). By registration date or with a camp-window limit the
+     * same over tbmja_agg_unscreened_area; null when that table cannot answer F (Reporting.areaWhere).
      */
     Map<String, Object> unscreenedAgg(Filters F) {
-        if (Reporting.byRegistration(F)) return null;
         Map<String, Object> p = new LinkedHashMap<>();
-        String where = reporting.aggWhere(F, "a", p);
+        boolean byReg = Reporting.byRegistration(F);
+        boolean area = byReg || F.campWindows != null;
+        // by registration date or with a camp-status limit: tbmja_agg_unscreened_area (ReportingProfileSql.unscreenedArea)
+        String where = area ? reporting.areaWhere(F, "a", p) : reporting.aggWhere(F, "a", p);
         if (where == null) return null;
-        String screened = "(a.reg = 0 AND " + TbIndicatorService.firstInRange("a", F) + ")";
-        String left = "CASE WHEN a.reg = 1 THEN a.people WHEN " + screened + " THEN -a.people ELSE 0 END";
+        String table = area ? "tbmja_agg_unscreened_area" : "tbmja_agg_unscreened";
+        String screened;
+        String left;
+        if (byReg) {
+            // the people registered in the period (their own row), screened with a symptom answer on any date
+            where = "AND a.reg = 1 " + GeoService.dateSql("a.reg_day", F) + " " + where;
+            screened = "a.scr_ever = 1";
+            left = "CASE WHEN a.scr_ever = 0 THEN a.people ELSE 0 END";
+        } else {
+            screened = "(a.reg = 0 AND " + TbIndicatorService.firstInRange("a", F) + ")";
+            left = "CASE WHEN a.reg = 1 THEN a.people WHEN " + screened + " THEN -a.people ELSE 0 END";
+        }
         String sql = "SELECT COALESCE(SUM(CASE WHEN a.reg = 1 THEN a.people END), 0) enumerated,\n"
                 + "       COALESCE(SUM(CASE WHEN " + screened + " THEN a.people END), 0) reached,\n"
                 + "       COALESCE(SUM(" + left + "), 0) total,\n"
@@ -1553,7 +1708,7 @@ public class TbScreeningService {
                 + "       0 noId,\n"
                 + "       COALESCE(SUM(CASE WHEN a.preg = 1 THEN " + left + " END), 0) pregnant,\n"
                 + "       COALESCE(SUM(CASE WHEN a.child15 = 1 THEN " + left + " END), 0) children15\n"
-                + "FROM " + reporting.table("tbmja_agg_unscreened") + " a\n"
+                + "FROM " + reporting.table(table) + " a\n"
                 + "WHERE 1 = 1 " + where;
         Map<String, Object> row = first(db.iemr(sql, p));
         Map<String, Object> out = new LinkedHashMap<>();

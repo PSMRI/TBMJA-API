@@ -112,6 +112,25 @@ final class ReportingEtlSql {
      * Age band of a birth date on a day, the matrix's buckets (TbScreeningService.matrixBucketSql): 0 under 1,
      * 1 1-5, 2 6-15, 3 16-30, 4 31-60, 5 over 60, 9 no birth date. The analysis' 0-15 is bands 0 to 2.
      */
+    /**
+     * tbmja_agg_analysis's rows: people with a live screening row per registration day, sex, age band (at their
+     * first live visit) and flags. With {@code campDays} each person once per camp day (ReportingProfileSql.campEvents).
+     */
+    static String analysisSelect(String R, boolean campDays) {
+        return "SELECT g.state_id, g.district_id, g.tu_id, g.facility_id, g.village_id, g.vanset_id, g.day, g.sex,\n"
+                + "       " + ageBand("m.dob", "COALESCE(sc.fv, m.created_date, CURDATE())") + " age_band,\n"
+                + "       g.pos, IFNULL(b.a_tn, 0) a_tn, IFNULL(b.a_cxr, 0) a_cxr, sc.sp sym_p, sc.sn sym_n,\n"
+                + (campDays ? "       ce.camp_van, ce.camp_day, ce.camp_prev, COALESCE(ce.camp_first, 1) camp_first,\n" : "")
+                + "       COUNT(*) people\n"
+                + "FROM (SELECT ben_reg_id, MIN(visit_date) fv, MAX(sym_present) sp, MAX(sym_no) sn\n"
+                + "      FROM " + R + ".tbmja_fact_tb_screen_new WHERE del0 = 1 GROUP BY ben_reg_id) sc\n"
+                + "JOIN " + R + ".tbmja_stg_ben_agg g ON g.ben_reg_id = sc.ben_reg_id\n"
+                + "JOIN " + R + ".tbmja_fact_ben_map_new m ON m.ben_reg_id = sc.ben_reg_id\n"
+                + "LEFT JOIN " + R + ".tbmja_fact_ben_new b ON b.ben_reg_id = sc.ben_reg_id\n"
+                + (campDays ? "LEFT JOIN " + R + ".tbmja_fact_camp_event_new ce ON ce.ben_reg_id = sc.ben_reg_id\n" : "")
+                + "GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14" + (campDays ? ", 15, 16, 17, 18" : "");
+    }
+
     static String ageBand(String dob, String at) {
         return Reporting.ageBand(dob, at);
     }
@@ -542,15 +561,7 @@ final class ReportingEtlSql {
                 + "GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13"));
         s.add(new Step("tbmja_agg_analysis", "INSERT INTO " + R + ".tbmja_agg_analysis_new\n"
                 + "  (state_id, district_id, tu_id, facility_id, village_id, vanset_id, day, sex, age_band, pos, a_tn, a_cxr, sym_p, sym_n, people)\n"
-                + "SELECT g.state_id, g.district_id, g.tu_id, g.facility_id, g.village_id, g.vanset_id, g.day, g.sex,\n"
-                + "       " + ageBand("m.dob", "COALESCE(sc.fv, m.created_date, CURDATE())") + ",\n"
-                + "       g.pos, IFNULL(b.a_tn, 0), IFNULL(b.a_cxr, 0), sc.sp, sc.sn, COUNT(*)\n"
-                + "FROM (SELECT ben_reg_id, MIN(visit_date) fv, MAX(sym_present) sp, MAX(sym_no) sn\n"
-                + "      FROM " + R + ".tbmja_fact_tb_screen_new WHERE del0 = 1 GROUP BY ben_reg_id) sc\n"
-                + "JOIN " + R + ".tbmja_stg_ben_agg g ON g.ben_reg_id = sc.ben_reg_id\n"
-                + "JOIN " + R + ".tbmja_fact_ben_map_new m ON m.ben_reg_id = sc.ben_reg_id\n"
-                + "LEFT JOIN " + R + ".tbmja_fact_ben_new b ON b.ben_reg_id = sc.ben_reg_id\n"
-                + "GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14"));
+                + analysisSelect(R, false)));
 
         // ---- the export's TB columns: newest row per person of each table, as TbScreeningService.attachTbColumns
         // reads them (latestByBen: rows of the person, ORDER BY id DESC, first wins)

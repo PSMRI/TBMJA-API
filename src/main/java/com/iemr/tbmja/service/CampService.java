@@ -391,6 +391,16 @@ public class CampService {
     public Map<String, Object> campList(Filters F, java.util.function.BiFunction<Set<Integer>, Integer, Long> mopUp,
                                         java.util.function.BiFunction<Set<Integer>, Integer, List<Map<String, Object>>> mopUpList,
                                         int threshold) {
+        return campList(F, mopUp, mopUpList, threshold, null);
+    }
+
+    /**
+     * As above, with {@code camps} limited to one page ({@code pager} null: every camp) and a {@code paging} block.
+     * The summary, sync and mop-up figures still count every camp; only the page's rows get their area names looked up.
+     */
+    public Map<String, Object> campList(Filters F, java.util.function.BiFunction<Set<Integer>, Integer, Long> mopUp,
+                                        java.util.function.BiFunction<Set<Integer>, Integer, List<Map<String, Object>>> mopUpList,
+                                        int threshold, com.iemr.tbmja.support.Pager pager) {
         Set<CampStatus> wanted = CampStatus.parseList(F.campStatus);
         List<CampView> all = campViews(F);
         Map<CampStatus, Long> counts = new EnumMap<>(CampStatus.class);
@@ -410,6 +420,8 @@ public class CampService {
             m.put("sync", syncInfo.perCamp.get(v.camp().getId()));
             rows.add(m);
         }
+        int matching = rows.size();
+        if (pager != null) rows = new ArrayList<>(pager.slice(rows));
         rows = geo.lookupGeoNames(rows);
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("total", (long) all.size());
@@ -437,6 +449,7 @@ public class CampService {
         body.put("summary", summary);
         body.put("sync", syncInfo.summary);
         body.put("camps", rows);
+        if (pager != null) body.put("paging", pager.meta(matching));
         body.put("mopUpVillages", mopUpVillages);
         return body;
     }

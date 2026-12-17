@@ -24,7 +24,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Rebuilds db_reporting from db_iemr / db_identity: every night at 2 AM India time ({@link #CRON}, {@link #ZONE}),
- * and once at startup when no run has succeeded yet.
+ * retried hourly from 3 to 7 AM ({@link #RETRY_CRON}) and once at startup when no run succeeded in the last
+ * {@link #CATCH_UP_HOURS} hours (a missed or failed night is caught up). Runs left RUNNING by a stopped app are
+ * marked FAILED by the next run.
  * The nightly run first re-reads the programme geography file ({@link com.iemr.tbmja.service.ProgramGeography#reload()}),
  * so the build and the dashboard both use the current file.
  *
@@ -41,6 +43,10 @@ public class ReportingEtlJob {
     /** When the nightly run starts (Spring cron: second minute hour day month weekday): 2 AM every day. */
     static final String CRON = "0 0 2 * * *";
     static final String ZONE = "Asia/Kolkata";
+    /** Retries after the nightly run, every hour from 3 to 7 AM: each runs only when no run succeeded in {@link #CATCH_UP_HOURS}. */
+    static final String RETRY_CRON = "0 0 3-7 * * *";
+    /** A startup or retry run goes ahead when the last successful run finished longer ago than this (a missed night). */
+    static final int CATCH_UP_HOURS = 24;
 
     private final DataSource dataSource;
     private final AppProperties props;
@@ -50,6 +56,15 @@ public class ReportingEtlJob {
     private final com.iemr.tbmja.service.SyncService sync;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private com.iemr.tbmja.support.DashCache cache;
+
+    /** MySQL's "Lock wait timeout exceeded", also raised when a metadata lock is not granted in time. */
+    static final int ER_LOCK_WAIT_TIMEOUT = 1205;
+    /** How long one RENAME attempt may wait for its locks (seconds): readers queue behind it at most this long. */
+    static final int SWAP_LOCK_WAIT_S = 5;
+    /** RENAME attempts before the run fails (about 20 minutes with the pause below). */
+    static final int SWAP_ATTEMPTS = 40;
+    /** Pause between RENAME attempts, so the queued API reads run meanwhile. Tests set 0. */
+    long swapPauseMs = 30_000;
 
     /** The dashboard cache, emptied after each successful run (absent in tests). */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -73,6 +88,12 @@ public class ReportingEtlJob {
         // Every instance re-reads the file (its dropdowns and cards use it), not only the one that builds
         program.reload();
         start("nightly");
+    }
+
+    /** A nightly run that failed or did not start (app down at 2 AM) is tried again in the early morning. */
+    @Scheduled(cron = RETRY_CRON, zone = ZONE)
+    public void retry() {
+        start("retry");
     }
 
     @EventListener(MysqlUpEvent.class)
@@ -126,6 +147,7 @@ public class ReportingEtlJob {
             return;
         }
         try {
+            abandonStale(c, R);
             String skip = skipReason(c, R, trigger);
             if (skip != null) {
                 Log.info("reporting.etl_skipped", Map.of("trigger", trigger, "reason", skip));
@@ -137,11 +159,27 @@ public class ReportingEtlJob {
         }
     }
 
+    /**
+     * Marks the runs left RUNNING as FAILED ("abandoned"): this connection holds {@value #LOCK}, so no other run is alive
+     * and a RUNNING row is one whose app stopped mid-run. Best effort: the run goes on when this fails.
+     */
+    private static void abandonStale(Connection c, String R) {
+        try {
+            int n = exec(c, "UPDATE " + R + ".tbmja_etl_run_log SET finished_at = NOW(3), status = 'FAILED',"
+                    + " error = 'abandoned: the app stopped before the run finished' WHERE status = 'RUNNING'");
+            if (n > 0) Log.warn("reporting.etl_abandoned", Map.of("runs", n));
+        } catch (SQLException err) {
+            Log.warn("reporting.etl_abandon_failed", Log.err(err));
+        }
+    }
+
     /** Null to go ahead; else why this run is not needed. */
     private String skipReason(Connection c, String R, String trigger) throws SQLException {
-        if ("startup".equals(trigger)) {
-            Long n = scalar(c, "SELECT COUNT(*) FROM " + R + ".tbmja_etl_run_log WHERE status = 'SUCCESS'");
-            return n != null && n > 0 ? "a run has already succeeded" : null;
+        // startup and retry: catch up a missed night, not rebuild data that is fresh
+        if ("startup".equals(trigger) || "retry".equals(trigger)) {
+            Long n = scalar(c, "SELECT COUNT(*) FROM " + R + ".tbmja_etl_run_log WHERE status = 'SUCCESS'"
+                    + " AND finished_at > NOW() - INTERVAL " + CATCH_UP_HOURS + " HOUR");
+            return n != null && n > 0 ? "a run succeeded in the last " + CATCH_UP_HOURS + " hours" : null;
         }
         Long recent = scalar(c, "SELECT COUNT(*) FROM " + R + ".tbmja_etl_run_log WHERE status = 'SUCCESS'"
                 + " AND finished_at > NOW() - INTERVAL " + Math.max(0, props.getReporting().getMinGapMinutes()) + " MINUTE");
@@ -215,7 +253,7 @@ public class ReportingEtlJob {
             }
             step = "swap";
             // the RENAME is the publication: from here on the new tables are live
-            exec(c, ReportingEtlSql.swap(R, unchanged));
+            swap(c, R, unchanged, runId);
         } catch (SQLException | RuntimeException err) {
             long ms = System.currentTimeMillis() - t0;
             Log.error("reporting.etl_failed", Log.err(err, Map.of("run", runId, "step", step)));
@@ -302,6 +340,71 @@ public class ReportingEtlJob {
         } catch (SQLException err) {
             Log.warn("reporting.etl_unlock_failed", Log.err(err));
         }
+    }
+
+    /**
+     * The RENAME needs an exclusive metadata lock on every live table, and while it waits MySQL queues every new read
+     * of those tables behind it: the APIs then time out on even the smallest query. A session that keeps a transaction
+     * open on one of the tables (a SQL client left without COMMIT) would hold it off for hours. So each attempt waits at
+     * most {@link #SWAP_LOCK_WAIT_S}, then lets the readers through, logs who holds the tables and tries again; after
+     * {@link #SWAP_ATTEMPTS} the run fails and yesterday's tables stay live.
+     */
+    private void swap(Connection c, String R, java.util.Set<String> unchanged, long runId) throws SQLException {
+        Long before = scalar(c, "SELECT @@SESSION.lock_wait_timeout");
+        exec(c, "SET SESSION lock_wait_timeout = " + SWAP_LOCK_WAIT_S);
+        try {
+            for (int attempt = 1; ; attempt++) {
+                try {
+                    exec(c, ReportingEtlSql.swap(R, unchanged));
+                    return;
+                } catch (SQLException err) {
+                    if (err.getErrorCode() != ER_LOCK_WAIT_TIMEOUT || attempt >= SWAP_ATTEMPTS) throw err;
+                    Log.warn("reporting.etl_swap_waiting", Map.of("run", runId, "attempt", attempt,
+                            "blockers", blockers(c, R)));
+                    try {
+                        Thread.sleep(swapPauseMs);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw err;
+                    }
+                }
+            }
+        } finally {
+            try {
+                exec(c, "SET SESSION lock_wait_timeout = " + (before == null || before <= 0 ? 31_536_000L : before));
+            } catch (SQLException err) {
+                Log.warn("reporting.etl_lock_wait_restore_failed", Log.err(err));
+            }
+        }
+    }
+
+    /**
+     * Best effort, for the log: the other sessions holding a lock on a table of {@code R}, as
+     * "id user@host command seconds trx-started" (the transaction start shows one left open). Needs the PROCESS
+     * privilege; "unknown" without it.
+     */
+    private static List<String> blockers(Connection c, String R) {
+        List<String> out = new ArrayList<>();
+        String sql = "SELECT DISTINCT p.ID, p.USER, p.HOST, p.COMMAND, p.TIME, x.trx_started"
+                + " FROM performance_schema.metadata_locks ml"
+                + " JOIN performance_schema.threads t ON t.THREAD_ID = ml.OWNER_THREAD_ID"
+                + " JOIN information_schema.PROCESSLIST p ON p.ID = t.PROCESSLIST_ID"
+                + " LEFT JOIN information_schema.INNODB_TRX x ON x.trx_mysql_thread_id = p.ID"
+                + " WHERE ml.OBJECT_SCHEMA = ? AND ml.LOCK_STATUS = 'GRANTED' AND p.ID <> CONNECTION_ID() LIMIT 5";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, R);
+            try (ResultSet rs = ps.executeQuery()) {
+                int n = rs.getMetaData().getColumnCount();
+                while (rs.next()) {
+                    List<String> cols = new ArrayList<>();
+                    for (int i = 1; i <= n; i++) cols.add(String.valueOf(rs.getObject(i)));
+                    out.add(String.join(" ", cols));
+                }
+            }
+        } catch (SQLException | RuntimeException err) {
+            out.add("unknown: " + err.getMessage());
+        }
+        return out;
     }
 
     private static int exec(Connection c, String sql) throws SQLException {

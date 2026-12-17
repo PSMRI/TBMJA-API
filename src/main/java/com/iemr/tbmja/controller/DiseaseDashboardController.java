@@ -2,6 +2,7 @@ package com.iemr.tbmja.controller;
 
 import com.iemr.tbmja.disease.DiseaseProgram;
 import com.iemr.tbmja.disease.DiseaseRegistry;
+import com.iemr.tbmja.support.Pager;
 import com.iemr.tbmja.web.Explanation;
 import com.iemr.tbmja.web.PageSupport;
 import jakarta.servlet.http.HttpServletRequest;
@@ -66,12 +67,24 @@ public class DiseaseDashboardController extends BaseApiController {
 
     @GetMapping({"/api/dashboard/registrations", "/api/{disease}/dashboard/registrations"})
     public ResponseEntity<Object> registrations(HttpServletRequest req, @PathVariable(required = false) String disease) {
-        return respond(req, () -> explained(disease, "registrations", program(disease).registrations(filters(req), "1".equals(req.getParameter("detail")), page(req))));
+        return respond(req, () -> explained(disease, "registrations", program(disease).registrations(filters(req), "1".equals(req.getParameter("detail")), detailPage(req))));
     }
 
     @GetMapping({"/api/dashboard/households", "/api/{disease}/dashboard/households"})
     public ResponseEntity<Object> households(HttpServletRequest req, @PathVariable(required = false) String disease) {
-        return respond(req, () -> explained(disease, "households", program(disease).households(filters(req), "1".equals(req.getParameter("detail")), page(req))));
+        return respond(req, () -> explained(disease, "households", program(disease).households(filters(req), "1".equals(req.getParameter("detail")), detailPage(req))));
+    }
+
+    /**
+     * The 0-based page of a detail=1 sheet ({@link com.iemr.tbmja.support.Limits#SHEET} rows a page); 400 page-too-deep
+     * past {@link BeneficiaryController#MAX_LIST_OFFSET} rows, as the beneficiary list.
+     */
+    static int detailPage(HttpServletRequest req) {
+        int page = page(req);
+        if ((long) Math.max(0, page) * com.iemr.tbmja.support.Limits.SHEET > BeneficiaryController.MAX_LIST_OFFSET) {
+            throw new PageSupport.ApiError(400, "page-too-deep");
+        }
+        return page;
     }
 
     @GetMapping({"/api/dashboard/coverage", "/api/{disease}/dashboard/coverage"})
@@ -94,16 +107,31 @@ public class DiseaseDashboardController extends BaseApiController {
         return respond(req, () -> explained(disease, "matrix", Map.of("matrix", program(disease).matrix(filters(req)))));
     }
 
-    /** Screening, coverage and TB yield per area one level below the selection; level= picks another level. */
+    /**
+     * Screening, coverage and TB yield per area one level below the selection; level= picks another level.
+     * JSON is paged (page 1-based, pageSize 1-500, default the first 50 areas, sorted by people screened): rows holds
+     * the page, paging its position, totals stays the sum of every area. The file export holds every area.
+     */
     @GetMapping({"/api/dashboard/breakdown", "/api/{disease}/dashboard/breakdown"})
     public ResponseEntity<Object> breakdown(HttpServletRequest req, @PathVariable(required = false) String disease) {
-        // format=csv / xlsx: the same rows as a file (as the beneficiaries export); no format: JSON as before.
-        // Inside respond, so a bad format is a 400 bad-format.
+        // format=csv / xlsx: the same rows as a file (as the beneficiaries export); no format: JSON, one page.
+        // Inside respond, so a bad format or page is a 400.
         return respond(req, () -> {
             String format = com.iemr.tbmja.web.Export.format(param(req, "format"));
+            Pager pager = format == null ? Pager.of(param(req, "page"), param(req, "pageSize")) : null;
             Map<String, Object> body = withMopUp(program(disease).breakdown(filters(req), param(req, "level")), mopUpThreshold);
-            return format == null ? explained(disease, "breakdown", body) : exportBreakdown(format, body);
+            return format == null ? explained(disease, "breakdown", paged(body, pager)) : exportBreakdown(format, body);
         });
+    }
+
+    /** The breakdown with only {@code pager}'s rows and a paging block; everything else unchanged. */
+    static Map<String, Object> paged(Map<String, Object> body, Pager pager) {
+        if (body == null) return null;
+        List<?> rows = body.get("rows") instanceof List<?> l ? l : List.of();
+        Map<String, Object> out = new LinkedHashMap<>(body);
+        out.put("rows", pager.slice(rows));
+        out.put("paging", pager.meta(rows.size()));
+        return out;
     }
 
     /** Most rows one breakdown export may hold, as the other exports. */
