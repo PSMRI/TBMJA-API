@@ -79,16 +79,16 @@ public interface DoctorAccessRepo extends Repository<User, Integer> {
 	@Query(value = "SELECT UserName FROM m_user WHERE UserID = :userID", nativeQuery = true)
 	String findUserName(@Param("userID") Integer userID);
 
-	/** Name and specialist type of a doctor, copied onto an assessment. */
+	/** Name and specialisation of a doctor, copied onto an assessment. */
 	interface Doctor {
 		String getUserName();
 
 		String getFullName();
 
-		String getSpecialistType();
+		String getSpecialisation();
 	}
 
 	@Query(value = "SELECT UserName AS userName, TRIM(CONCAT_WS(' ', FirstName, MiddleName, LastName)) AS fullName,"
-			+ " SpecialistType AS specialistType FROM m_user WHERE UserID = :userID", nativeQuery = true)
+			+ " Specialisation AS specialisation FROM m_user WHERE UserID = :userID", nativeQuery = true)
 	Doctor findDoctor(@Param("userID") Integer userID);
 }

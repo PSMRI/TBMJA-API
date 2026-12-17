@@ -80,8 +80,9 @@ public class ClinicalAssessment {
 	@Column(name = "DoctorName", nullable = false)
 	private String doctorName;
 
-	@Column(name = "SpecialistType", nullable = false)
-	private String specialistType;
+	/** The doctor's specialisation (m_user.Specialisation) at save; null when the doctor has none. */
+	@Column(name = "Specialisation")
+	private String specialisation;
 
 	@Column(name = "CxrAvailable", nullable = false)
 	private Boolean cxrAvailable;
