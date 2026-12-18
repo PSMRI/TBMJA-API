@@ -186,13 +186,68 @@ class ReportingEtlTest {
     }
 
     @Test
-    void startupAndRetrySkipWhenARunSucceededInTheLastDay() {
+    void startupSkipsWhenARunSucceededInTheLastDay() {
         jdbc.rows = sql -> sql.contains("tbmja_etl_run_log WHERE status") ? rows(new Object[] {2}) : healthy(sql);
         job().run("startup");
-        job().run("retry");
         assertFalse(jdbc.ran("tbmja_etl_run_log (trigger_type"));
-        assertEquals(2, jdbc.matching("finished_at > NOW() - INTERVAL " + ReportingEtlJob.CATCH_UP_HOURS + " HOUR").size(),
+        assertEquals(1, jdbc.matching("finished_at > NOW() - INTERVAL " + ReportingEtlJob.CATCH_UP_HOURS + " HOUR").size(),
                 "a success in the last day, not any success ever");
+    }
+
+    @Test
+    void retrySkipsWhenARunSucceededSinceTwoAm() {
+        jdbc.rows = sql -> sql.contains("tbmja_etl_run_log WHERE status") ? rows(new Object[] {1}) : healthy(sql);
+        ReportingEtlJob j = job();
+        j.clock = at("2026-12-18T04:00:00+05:30");
+        j.run("retry");
+        assertFalse(jdbc.ran("tbmja_etl_run_log (trigger_type"));
+        assertEquals(1, jdbc.matching("finished_at >= NOW(3) - INTERVAL 7200000000 MICROSECOND").size(),
+                "a success since 2 AM exactly (inclusive), not in the last day");
+        assertTrue(jdbc.matching("INTERVAL " + ReportingEtlJob.CATCH_UP_HOURS + " HOUR").isEmpty());
+    }
+
+    @Test
+    void retryRunsWhenTheNightlyRunFailedThoughTheDayBeforeSucceeded() {
+        // a success yesterday at noon is inside the last 24 hours but before 2 AM: the failed night is retried
+        jdbc.rows = sql -> sql.contains("tbmja_etl_run_log WHERE status")
+                ? rows(new Object[] {sql.contains(" HOUR") ? 1 : 0}) : healthy(sql);
+        ReportingEtlJob j = job();
+        j.clock = at("2026-12-18T03:00:00+05:30");
+        j.run("retry");
+        assertEquals("SUCCESS", finalStatus());
+        assertTrue(jdbc.ran("VALUES (?, 'RUNNING', ?, ?)"));
+    }
+
+    @Test
+    void millisSinceNightlyCountExactlyFromTheLatestTwoAmIndiaTime() {
+        ReportingEtlJob j = job();
+        j.clock = at("2026-12-18T03:00:00+05:30");
+        assertEquals(3_600_000, j.millisSinceNightly());
+        j.clock = at("2026-12-18T07:30:15.250+05:30");
+        assertEquals(19_815_250, j.millisSinceNightly());
+        j.clock = at("2026-12-18T02:00:00+05:30");
+        assertEquals(0, j.millisSinceNightly(), "at 2 AM itself");
+        j.clock = at("2026-12-18T01:00:00+05:30");
+        assertEquals(23 * 3_600_000L, j.millisSinceNightly(), "before 2 AM: the previous day's 2 AM");
+        j.clock = at("2026-12-17T21:30:00Z"); // 03:00 India time, read from a UTC clock
+        assertEquals(3_600_000, j.millisSinceNightly());
+    }
+
+    @Test
+    void theRetryCutoffIsTwoAmExactly() {
+        // the retry at 03:00 asks for finished_at >= NOW(3) - 3600000000 µs, i.e. >= 02:00:00.000
+        ReportingEtlJob j = job();
+        j.clock = at("2026-12-18T03:00:00+05:30");
+        java.time.Instant now = java.time.Instant.parse("2026-12-17T21:30:00Z");
+        java.time.Instant cutoff = now.minusMillis(j.millisSinceNightly());
+        java.time.Instant twoAm = java.time.Instant.parse("2026-12-17T20:30:00Z");
+        assertEquals(twoAm, cutoff);
+        assertTrue(twoAm.minusSeconds(30).isBefore(cutoff), "a success at 01:59:30 does not count");
+        assertTrue(twoAm.compareTo(cutoff) >= 0, "a success at 02:00:00 counts");
+    }
+
+    private static java.time.Clock at(String instant) {
+        return java.time.Clock.fixed(java.time.OffsetDateTime.parse(instant).toInstant(), java.time.ZoneOffset.UTC);
     }
 
     @Test
