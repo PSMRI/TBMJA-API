@@ -186,13 +186,54 @@ class ReportingEtlTest {
     }
 
     @Test
-    void startupAndRetrySkipWhenARunSucceededInTheLastDay() {
+    void startupSkipsWhenARunSucceededInTheLastDay() {
         jdbc.rows = sql -> sql.contains("tbmja_etl_run_log WHERE status") ? rows(new Object[] {2}) : healthy(sql);
         job().run("startup");
-        job().run("retry");
         assertFalse(jdbc.ran("tbmja_etl_run_log (trigger_type"));
-        assertEquals(2, jdbc.matching("finished_at > NOW() - INTERVAL " + ReportingEtlJob.CATCH_UP_HOURS + " HOUR").size(),
+        assertEquals(1, jdbc.matching("finished_at > NOW() - INTERVAL " + ReportingEtlJob.CATCH_UP_HOURS + " HOUR").size(),
                 "a success in the last day, not any success ever");
+    }
+
+    @Test
+    void retrySkipsWhenARunSucceededSinceTwoAm() {
+        jdbc.rows = sql -> sql.contains("tbmja_etl_run_log WHERE status") ? rows(new Object[] {1}) : healthy(sql);
+        ReportingEtlJob j = job();
+        j.clock = at("2026-12-18T04:00:00+05:30");
+        j.run("retry");
+        assertFalse(jdbc.ran("tbmja_etl_run_log (trigger_type"));
+        assertEquals(1, jdbc.matching("finished_at > NOW() - INTERVAL 121 MINUTE").size(), "a success since 2 AM, not in the last day");
+        assertTrue(jdbc.matching("INTERVAL " + ReportingEtlJob.CATCH_UP_HOURS + " HOUR").isEmpty());
+    }
+
+    @Test
+    void retryRunsWhenTheNightlyRunFailedThoughTheDayBeforeSucceeded() {
+        // a success yesterday at noon is inside the last 24 hours but before 2 AM: the failed night is retried
+        jdbc.rows = sql -> sql.contains("tbmja_etl_run_log WHERE status")
+                ? rows(new Object[] {sql.contains(" HOUR") ? 1 : 0}) : healthy(sql);
+        ReportingEtlJob j = job();
+        j.clock = at("2026-12-18T03:00:00+05:30");
+        j.run("retry");
+        assertEquals("SUCCESS", finalStatus());
+        assertTrue(jdbc.ran("VALUES (?, 'RUNNING', ?, ?)"));
+    }
+
+    @Test
+    void minutesSinceNightlyCountFromTheLatestTwoAmIndiaTime() {
+        ReportingEtlJob j = job();
+        j.clock = at("2026-12-18T03:00:00+05:30");
+        assertEquals(61, j.minutesSinceNightly());
+        j.clock = at("2026-12-18T07:30:00+05:30");
+        assertEquals(331, j.minutesSinceNightly());
+        j.clock = at("2026-12-18T02:00:00+05:30");
+        assertEquals(1, j.minutesSinceNightly(), "a run finishing at 2 AM itself counts");
+        j.clock = at("2026-12-18T01:00:00+05:30");
+        assertEquals(23 * 60 + 1, j.minutesSinceNightly(), "before 2 AM: the previous day's 2 AM");
+        j.clock = at("2026-12-17T21:30:00Z"); // 03:00 India time, read from a UTC clock
+        assertEquals(61, j.minutesSinceNightly());
+    }
+
+    private static java.time.Clock at(String instant) {
+        return java.time.Clock.fixed(java.time.OffsetDateTime.parse(instant).toInstant(), java.time.ZoneOffset.UTC);
     }
 
     @Test
