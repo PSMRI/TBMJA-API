@@ -151,6 +151,11 @@ public class TbDiseaseProgram extends AbstractDiseaseProgram {
         row.put("screeningDate", raw.get("screeningDate"));
         row.put("cxr", orDash(raw.get("cxr")));
         row.put("tn", orDash(raw.get("tn")));
+        // TB unit of the address village and the camp team (van) that registered the person, when known
+        row.put("tuId", raw.get("tuId"));
+        row.put("tbUnit", raw.get("tbUnit"));
+        row.put("blockTeamId", raw.get("blockTeamId"));
+        row.put("blockTeam", raw.get("blockTeam"));
     }
 
     /** Age in whole years on the registration date (as every dashboard age); on today when it is missing. */
