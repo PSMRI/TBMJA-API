@@ -85,12 +85,15 @@ class CoverageExportWalkTest {
         Map<String, Object> out = CoverageService.walk(pages(70, 10, 40, new ArrayList<>()), 50);
         assertEquals(true, out.get("truncated"));
         assertEquals(51L, out.get("total"), "at least one row more than were sent");
+        assertEquals(false, out.get("totalExact"), "a cut list's total is an estimate");
         Map<String, Object> whole = CoverageService.walk(pages(30, 10, 20, new ArrayList<>()), 50);
         assertEquals(30L, whole.get("total"));
+        assertEquals(true, whole.get("totalExact"));
         assertEquals(false, whole.get("truncated"));
         // the card count was cached at 90, the list now ends at 30: read to its end, the rows decide
         Map<String, Object> shrunk = CoverageService.walk(pages(30, 10, 90, new ArrayList<>()), 50);
         assertEquals(30L, shrunk.get("total"));
+        assertEquals(true, shrunk.get("totalExact"));
         assertEquals(false, shrunk.get("truncated"));
     }
 

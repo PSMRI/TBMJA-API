@@ -14,8 +14,11 @@ public final class Limits {
     public static final int SHEET = 20;
     public static final int WEEKLY_WEEKS = 16;
     public static final int BENEFICIARIES = 20;
-    /** Most rows one list page may hold: an export (DB-10) reads the whole list as one page. */
-    public static final int EXPORT_PAGE = 50_000;
+    /**
+     * Most rows one list page may hold: an export (DB-10) reads the whole list as one page, one row more than
+     * the export cap so the same query that gives the rows also says whether the list is longer.
+     */
+    public static final int EXPORT_PAGE = com.iemr.tbmja.web.Export.MAX_ROWS + 1;
 
     private Limits() {
     }

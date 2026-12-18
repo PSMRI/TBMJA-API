@@ -58,6 +58,8 @@ class RegistrationAgeTest {
         assertTrue(TbDiseaseProgram.ageYears("2000-01-01", null) >= 26);
         assertNull(TbDiseaseProgram.ageYears(null, "2025-01-01"));
         assertNull(TbDiseaseProgram.ageYears("not a date", "2025-01-01"));
+        // born after the registration date: 0, never negative (same as ageFromDob)
+        assertEquals(0, TbDiseaseProgram.ageYears("2026-01-01", "2025-01-01"));
 
         Map<String, Object> raw = new HashMap<>(Map.of("DOB", "2010-06-15", "RegDate", "2025-06-14"));
         Map<String, Object> row = new HashMap<>();

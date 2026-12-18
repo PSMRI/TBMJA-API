@@ -159,7 +159,9 @@ public class TbDiseaseProgram extends AbstractDiseaseProgram {
         try {
             java.time.LocalDate d = day(dob);
             java.time.LocalDate on = regDate == null ? null : day(regDate);
-            return java.time.Period.between(d, on != null ? on : java.time.LocalDate.now(com.iemr.tbmja.support.Fmt.IST)).getYears();
+            int years = java.time.Period.between(d, on != null ? on : java.time.LocalDate.now(com.iemr.tbmja.support.Fmt.IST)).getYears();
+            // a birth date after the registration date: 0, as the profile age and the "<1 yrs" list label
+            return Math.max(0, years);
         } catch (RuntimeException e) {
             return null;
         }

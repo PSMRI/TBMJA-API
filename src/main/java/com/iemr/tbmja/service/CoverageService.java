@@ -413,7 +413,7 @@ public class CoverageService {
     /**
      * The rows of a card list for export (DB-10), walked page by page with the cursor so huge lists never use
      * OFFSET, up to the first {@link #EXPORT_MAX} rows sorted by name. Adds {@code total} (rows in the whole list)
-     * and {@code truncated} (the list is longer than the rows returned).
+     * {@code totalExact} (false when total is an estimate) and {@code truncated} (the list is longer than the rows returned).
      */
     public Map<String, Object> listAll(Filters F, String level, String status, String q) {
         return walk(after -> list(F, level, status, q, Paging.of(String.valueOf(MAX_PAGE_SIZE), "1", after, "name")), EXPORT_MAX);
@@ -423,7 +423,8 @@ public class CoverageService {
      * Reads pages from {@code pageAfter} (null = first page, then each page's paging.nextCursor) until the list
      * ends or {@code max} rows are read. The first page's keys are kept, its paging dropped; rows = the rows read,
      * truncated = rows were left over, total = the rows read when the list was read to its end (the count may be
-     * cached, so older than the pages), else the list's count, at least the rows read plus one (a lower bound).
+     * cached, so older than the pages), else the list's count, at least the rows read plus one (a lower bound);
+     * totalExact = total is the exact size (the list was read to its end), false when it is that estimate.
      */
     @SuppressWarnings("unchecked")
     static Map<String, Object> walk(java.util.function.Function<String, Map<String, Object>> pageAfter, int max) {
@@ -453,6 +454,8 @@ public class CoverageService {
         long count = com.iemr.tbmja.support.Num.l(first.get("count"));
         // read to the end: the rows decide; cut: the count, but never below the rows read plus the one left over
         out.put("total", !truncated ? all.size() : Math.max(count, all.size() + 1L));
+        // cut, the total comes from the (possibly cached) count: an estimate, not the whole list's exact size
+        out.put("totalExact", !truncated);
         out.put("truncated", truncated);
         return out;
     }

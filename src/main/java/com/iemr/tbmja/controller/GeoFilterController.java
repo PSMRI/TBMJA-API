@@ -92,7 +92,7 @@ public class GeoFilterController extends BaseApiController {
                 List<Map<String, Object>> rows = (List<Map<String, Object>>) all.get("rows");
                 return com.iemr.tbmja.web.Export.file(format, all.get("level") + "-" + all.get("status"),
                         com.iemr.tbmja.service.CoverageService.exportColumns(param(req, "level")), rows,
-                        com.iemr.tbmja.support.Num.l(all.get("total")));
+                        com.iemr.tbmja.support.Num.l(all.get("total")), !Boolean.FALSE.equals(all.get("totalExact")));
             });
         }
         return respond(req, () -> coverage.list(filters(req), param(req, "level"), param(req, "status"),

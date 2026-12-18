@@ -261,7 +261,7 @@ public class TbIndicatorService {
             String g = "UPPER(IFNULL(m.gender, ''))";
             String sql = "SELECT CASE WHEN " + g + " LIKE 'M%' THEN 'M' WHEN " + g + " LIKE 'F%' THEN 'F' WHEN " + g
                     + " LIKE 'T%' THEN 'T' ELSE 'U' END sex,\n"
-                    + "       CASE WHEN m.dob IS NULL THEN 'U' WHEN TIMESTAMPDIFF(YEAR, m.dob, m.created_date) <= 15 THEN 'Y' ELSE 'O' END age,\n"
+                    + "       CASE WHEN m.dob IS NULL THEN 'U' WHEN TIMESTAMPDIFF(YEAR, m.dob, COALESCE(m.created_date, CURDATE())) <= 15 THEN 'Y' ELSE 'O' END age,\n"
                     + "       DATE_FORMAT(m.created_date, '%Y-%m') month,\n"
                     + "       COUNT(*) enumerated,\n"
                     + "       COALESCE(SUM(b.reached = 1), 0) screened\n"

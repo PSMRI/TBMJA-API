@@ -106,6 +106,8 @@ class DashboardEndpointsTest {
         assertTrue(r.getContentAsByteArray().length > 0);
         assertEquals("false", r.getHeader("X-Truncated"), "a small list is exported whole");
         assertEquals(r.getHeader("X-Total-Rows"), r.getHeader("X-Exported-Rows"));
+        assertEquals("true", r.getHeader("X-Total-Rows-Exact"), "a whole list's total is exact");
+        assertTrue(r.getHeader("Access-Control-Expose-Headers").contains("X-Total-Rows-Exact"));
     }
 
     @Test

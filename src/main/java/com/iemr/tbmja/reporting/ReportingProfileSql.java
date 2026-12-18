@@ -370,7 +370,7 @@ final class ReportingProfileSql {
     static String regArea(String R) {
         return "SELECT g.state_id, g.district_id, g.tu_id, g.facility_id, g.village_id, g.vanset_id, g.day,\n"
                 + "       g.perm_state, g.perm_district, g.perm_sub_district, g.team_van_id, g.team_name, g.sex, g.reached,\n"
-                + "       CASE WHEN m.dob IS NULL THEN 'U' WHEN TIMESTAMPDIFF(YEAR, m.dob, m.created_date) <= 15 THEN 'Y' ELSE 'O' END r_age,\n"
+                + "       CASE WHEN m.dob IS NULL THEN 'U' WHEN TIMESTAMPDIFF(YEAR, m.dob, COALESCE(m.created_date, CURDATE())) <= 15 THEN 'Y' ELSE 'O' END r_age,\n"
                 + "       " + AREA_CAMP + ", COUNT(*) people\n"
                 + "FROM " + R + ".tbmja_stg_ben_agg g\n"
                 + "JOIN " + R + ".tbmja_fact_ben_map_new m ON m.ben_reg_id = g.ben_reg_id\n"
@@ -519,7 +519,7 @@ final class ReportingProfileSql {
                 + "       " + first.formatted("e.f_sym", "f_sym") + ", " + first.formatted("e.f_asym", "f_asym") + ", "
                 + first.formatted("e.f_hist", "f_hist") + ",\n"
                 + "       " + first.formatted("g.day", "reg_day") + ", " + first.formatted("DATE_FORMAT(m.created_date, '%Y-%m')", "r_month") + ",\n"
-                + "       " + first.formatted("CASE WHEN m.dob IS NULL THEN 'U' WHEN TIMESTAMPDIFF(YEAR, m.dob, m.created_date) <= 15"
+                + "       " + first.formatted("CASE WHEN m.dob IS NULL THEN 'U' WHEN TIMESTAMPDIFF(YEAR, m.dob, COALESCE(m.created_date, CURDATE())) <= 15"
                 + " THEN 'Y' ELSE 'O' END", "r_age") + ",\n"
                 + "       " + AREA_CAMP + ", COUNT(*) people\n"
                 + "FROM (\n"

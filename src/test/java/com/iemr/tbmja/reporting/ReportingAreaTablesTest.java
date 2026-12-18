@@ -132,6 +132,9 @@ class ReportingAreaTablesTest {
         assertTrue(ReportingProfileSql.personDay("R").contains("s.day <=> x.day"));
         assertTrue(ReportingProfileSql.personDay("R").contains("COALESCE(b.sputc, 0) sputc"));
         assertTrue(ReportingProfileSql.regArea("R").contains("r_age"));
+        // no registration date: age on today, as the screened age groups, so both put the person in the same group
+        assertTrue(ReportingProfileSql.regArea("R").contains("TIMESTAMPDIFF(YEAR, m.dob, COALESCE(m.created_date, CURDATE())) <= 15"));
+        assertTrue(ReportingProfileSql.personDay("R").contains("TIMESTAMPDIFF(YEAR, m.dob, COALESCE(m.created_date, CURDATE())) <= 15"));
         assertTrue(ReportingProfileSql.householdDay("R", true).contains("ce.camp_first"));
         assertFalse(ReportingProfileSql.householdDay("R", false).contains("camp"));
         assertTrue(ReportingEtlSql.analysisSelect("R", true).endsWith("14, 15, 16, 17, 18"));

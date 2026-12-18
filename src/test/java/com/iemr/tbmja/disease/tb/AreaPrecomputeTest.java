@@ -252,7 +252,7 @@ class AreaPrecomputeTest {
         assertTrue(t.sputumCollected(DashboardFixtures.dated()) >= 0);
         assertNotNull(t.indicators(DashboardFixtures.dated()));
         assertTrue(fake.ran("sp.is_sputum_collected = 1"));
-        assertTrue(fake.ran("TIMESTAMPDIFF(YEAR, m.dob, m.created_date) <= 15 THEN 'Y' ELSE 'O' END age"));
+        assertTrue(fake.ran("TIMESTAMPDIFF(YEAR, m.dob, COALESCE(m.created_date, CURDATE())) <= 15 THEN 'Y' ELSE 'O' END age"));
         assertFalse(fake.ran("tbmja_agg_reg_area"));
     }
 

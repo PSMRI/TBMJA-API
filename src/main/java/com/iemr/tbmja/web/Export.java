@@ -37,8 +37,14 @@ public final class Export {
     /** Most rows one export holds: a longer list is cut to its first MAX_ROWS rows (X-Truncated: true). */
     public static final int MAX_ROWS = 50_000;
 
-    /** Rows in the whole list, before the cut. */
+    /**
+     * Rows in the whole list, before the cut. Exact when {@link #TOTAL_EXACT} is "true"; when it is "false"
+     * (a cut list whose size comes from a count read apart from the rows, which may be cached or older) it is
+     * an estimate, never below the rows sent plus one.
+     */
     public static final String TOTAL_ROWS = "X-Total-Rows";
+    /** "true" when {@link #TOTAL_ROWS} is the exact size of the whole list, "false" when it is an estimate. */
+    public static final String TOTAL_EXACT = "X-Total-Rows-Exact";
     /** Rows in the file. */
     public static final String EXPORTED_ROWS = "X-Exported-Rows";
     /** "true" when the file holds only the first {@link #MAX_ROWS} rows of the list. */
@@ -56,6 +62,15 @@ public final class Export {
      */
     public static ResponseEntity<Object> file(String format, String baseName, List<Column> cols, List<Map<String, Object>> rows,
                                               long totalRows) {
+        return file(format, baseName, cols, rows, totalRows, true);
+    }
+
+    /**
+     * As {@link #file(String, String, List, List, long)}, with {@code totalExact} false when {@code totalRows} is
+     * an estimate (X-Total-Rows-Exact: false), e.g. a cut list sized by a cached count.
+     */
+    public static ResponseEntity<Object> file(String format, String baseName, List<Column> cols, List<Map<String, Object>> rows,
+                                              long totalRows, boolean totalExact) {
         byte[] body = "csv".equals(format) ? csv(cols, rows) : xlsx(cols, rows);
         String name = baseName + ("csv".equals(format) ? ".csv" : ".xlsx");
         MediaType type = "csv".equals(format)
@@ -66,9 +81,10 @@ public final class Export {
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + name + "\"")
                 .header(TOTAL_ROWS, String.valueOf(total))
                 .header(EXPORTED_ROWS, String.valueOf(rows.size()))
+                .header(TOTAL_EXACT, String.valueOf(totalExact))
                 .header(TRUNCATED, String.valueOf(total > rows.size()))
                 .header(HttpHeaders.ACCESS_CONTROL_EXPOSE_HEADERS,
-                        String.join(", ", HttpHeaders.CONTENT_DISPOSITION, TOTAL_ROWS, EXPORTED_ROWS, TRUNCATED))
+                        String.join(", ", HttpHeaders.CONTENT_DISPOSITION, TOTAL_ROWS, TOTAL_EXACT, EXPORTED_ROWS, TRUNCATED))
                 .contentType(type)
                 .body(body);
     }
