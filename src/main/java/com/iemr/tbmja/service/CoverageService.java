@@ -407,38 +407,56 @@ public class CoverageService {
         return body;
     }
 
-    /** Most rows one export may hold; above it the user must narrow the area or dates. */
-    public static final int EXPORT_MAX = 50_000;
+    /** Most rows one export holds: a longer list is cut to its first rows (by name), and the file says so. */
+    public static final int EXPORT_MAX = com.iemr.tbmja.web.Export.MAX_ROWS;
 
     /**
-     * Every row of a card list (for export, DB-10), walked page by page with the cursor so huge
-     * lists never use OFFSET. Throws 400 too-many-rows above {@link #EXPORT_MAX}.
+     * The rows of a card list for export (DB-10), walked page by page with the cursor so huge lists never use
+     * OFFSET, up to the first {@link #EXPORT_MAX} rows sorted by name. Adds {@code total} (rows in the whole list)
+     * {@code totalExact} (false when total is an estimate) and {@code truncated} (the list is longer than the rows returned).
+     */
+    public Map<String, Object> listAll(Filters F, String level, String status, String q) {
+        return walk(after -> list(F, level, status, q, Paging.of(String.valueOf(MAX_PAGE_SIZE), "1", after, "name")), EXPORT_MAX);
+    }
+
+    /**
+     * Reads pages from {@code pageAfter} (null = first page, then each page's paging.nextCursor) until the list
+     * ends or {@code max} rows are read. The first page's keys are kept, its paging dropped; rows = the rows read,
+     * truncated = rows were left over, total = the rows read when the list was read to its end (the count may be
+     * cached, so older than the pages), else the list's count, at least the rows read plus one (a lower bound);
+     * totalExact = total is the exact size (the list was read to its end), false when it is that estimate.
      */
     @SuppressWarnings("unchecked")
-    public Map<String, Object> listAll(Filters F, String level, String status, String q) {
+    static Map<String, Object> walk(java.util.function.Function<String, Map<String, Object>> pageAfter, int max) {
         List<Map<String, Object>> all = new ArrayList<>();
         String after = null;
         Map<String, Object> first = null;
+        boolean truncated = false;
         do {
-            Map<String, Object> page = list(F, level, status, q, Paging.of(String.valueOf(MAX_PAGE_SIZE), "1", after, "name"));
-            if (first == null) {
-                first = page;
-                if (com.iemr.tbmja.support.Num.l(page.get("count")) > EXPORT_MAX) {
-                    throw new com.iemr.tbmja.web.PageSupport.ApiError(400, "too-many-rows");
-                }
-            }
+            Map<String, Object> page = pageAfter.apply(after);
+            if (first == null) first = page;
             List<Map<String, Object>> rows = (List<Map<String, Object>>) page.get("rows");
-            after = (String) ((Map<String, Object>) page.get("paging")).get("nextCursor");
-            // the count above may be cached or older than the pages read now: the rows themselves decide.
-            // Exactly EXPORT_MAX rows with no next page is a whole export; anything more is refused, never cut.
-            if (all.size() + rows.size() > EXPORT_MAX || (all.size() + rows.size() == EXPORT_MAX && after != null)) {
-                throw new com.iemr.tbmja.web.PageSupport.ApiError(400, "too-many-rows");
+            if (rows == null) rows = List.of();
+            Object paging = page.get("paging");
+            after = paging instanceof Map<?, ?> pm ? (String) pm.get("nextCursor") : null;
+            int room = max - all.size();
+            if (rows.size() >= room) {
+                // the cap is reached: the list is cut when this page or a next one has more
+                all.addAll(rows.subList(0, room));
+                truncated = rows.size() > room || after != null;
+                break;
             }
             all.addAll(rows);
         } while (after != null);
         Map<String, Object> out = new LinkedHashMap<>(first);
         out.remove("paging");
         out.put("rows", all);
+        long count = com.iemr.tbmja.support.Num.l(first.get("count"));
+        // read to the end: the rows decide; cut: the count, but never below the rows read plus the one left over
+        out.put("total", !truncated ? all.size() : Math.max(count, all.size() + 1L));
+        // cut, the total comes from the (possibly cached) count: an estimate, not the whole list's exact size
+        out.put("totalExact", !truncated);
+        out.put("truncated", truncated);
         return out;
     }
 

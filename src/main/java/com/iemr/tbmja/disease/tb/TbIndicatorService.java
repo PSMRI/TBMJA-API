@@ -261,7 +261,7 @@ public class TbIndicatorService {
             String g = "UPPER(IFNULL(m.gender, ''))";
             String sql = "SELECT CASE WHEN " + g + " LIKE 'M%' THEN 'M' WHEN " + g + " LIKE 'F%' THEN 'F' WHEN " + g
                     + " LIKE 'T%' THEN 'T' ELSE 'U' END sex,\n"
-                    + "       CASE WHEN m.dob IS NULL THEN 'U' WHEN TIMESTAMPDIFF(YEAR, m.dob, m.created_date) <= 15 THEN 'Y' ELSE 'O' END age,\n"
+                    + "       CASE WHEN m.dob IS NULL THEN 'U' WHEN TIMESTAMPDIFF(YEAR, m.dob, COALESCE(m.created_date, CURDATE())) <= 15 THEN 'Y' ELSE 'O' END age,\n"
                     + "       DATE_FORMAT(m.created_date, '%Y-%m') month,\n"
                     + "       COUNT(*) enumerated,\n"
                     + "       COALESCE(SUM(b.reached = 1), 0) screened\n"
@@ -1162,7 +1162,7 @@ public class TbIndicatorService {
 
     /**
      * {@link #counts} and the indicator sums per (month, sex, age) (each person once, in the month of their first
-     * screening visit in the period and aged on that day) together, cached as one entry: {"counts": .., "rows": ..}. On
+     * screening visit in the period, aged on their registration date) together, cached as one entry: {"counts": .., "rows": ..}. On
      * db_reporting both come from ONE statement (totals UNION ALL breakdown): a statement holds its tables until it
      * ends, so the nightly RENAME cannot fall between the two parts and the monthly values always sum to the total
      * of the same generation.
@@ -1220,12 +1220,15 @@ public class TbIndicatorService {
         return m;
     }
 
-    /** "SELECT month, sex, age, SUM(..) i1_0, ..." over per-person rows p (with visit, gender, dob), s and c. */
+    /**
+     * "SELECT month, sex, age, SUM(..) i1_0, ..." over per-person rows p (with visit, reg, gender, dob), s and c.
+     * The age group is on the registration date (reg), as every dashboard age.
+     */
     private static String breakdownSelect() {
         String g = "UPPER(IFNULL(p.gender, ''))";
         String sex = "CASE WHEN " + g + " LIKE 'M%' THEN 'M' WHEN " + g + " LIKE 'F%' THEN 'F' WHEN " + g
                 + " LIKE 'T%' THEN 'T' ELSE 'U' END";
-        String age = "CASE WHEN p.dob IS NULL THEN 'U' WHEN TIMESTAMPDIFF(YEAR, p.dob, p.visit) <= 15 THEN 'Y' ELSE 'O' END";
+        String age = "CASE WHEN p.dob IS NULL THEN 'U' WHEN TIMESTAMPDIFF(YEAR, p.dob, COALESCE(p.reg, CURDATE())) <= 15 THEN 'Y' ELSE 'O' END";
         return "SELECT DATE_FORMAT(p.visit, '%Y-%m') month,\n       " + sex + " sex,\n       " + age + " age,\n       "
                 + sumsSql().substring("SELECT ".length());
     }
@@ -1235,12 +1238,12 @@ public class TbIndicatorService {
     /** {@link #reportingSql} per (month, sex, age): sex and birth date from the person's mapping row. */
     String breakdownReportingSql(Filters F, Map<String, Object> params) {
         String where = reporting.mapWhere(F, "m", params) + " " + Reporting.regDate("m", F);
-        // month and age: of the registration day when by registration date, else of the first screening
+        // month: of the registration day when by registration date, else of the first screening (age: registration)
         String visit = Reporting.byRegistration(F) ? "MIN(m.created_date)" : "MIN(sc.visit_date)";
         return breakdownSelect()
                 + "FROM (\n"
                 + "  SELECT sc.ben_reg_id ben, MAX(sc.sym_yes) sym, MAX(sc.asym_yes) asym, MAX(sc.hist) hist,\n"
-                + "         " + visit + " visit, MAX(m.gender) gender, MAX(m.dob) dob\n"
+                + "         " + visit + " visit, MAX(m.created_date) reg, MAX(m.gender) gender, MAX(m.dob) dob\n"
                 + "  FROM " + reporting.table("tbmja_fact_tb_screen") + " sc\n"
                 + "  JOIN " + reporting.table("tbmja_fact_ben_map") + " m ON m.ben_reg_id = sc.ben_reg_id\n"
                 + "  WHERE 1 = 1 " + where + "\n"
@@ -1300,9 +1303,9 @@ public class TbIndicatorService {
             return new PersonDayRows(table + firstInRange("a", F) + " " + where, "DATE_FORMAT(a.day, '%Y-%m')",
                     "CASE WHEN a.age_band = 9 THEN 'U' WHEN a.age_band <= 2 THEN 'Y' ELSE 'O' END", true);
         }
-        // no visit time at all: TIMESTAMPDIFF is NULL, so not 'Y' (f_age_band is aged on today)
+        // f_age_band: on the registration date, as breakdownSelect
         return new PersonDayRows(table + firstInRange("a", F) + " " + where, "a.f_month",
-                "CASE WHEN a.f_age_band = 9 THEN 'U' WHEN a.f_month IS NULL THEN 'O' WHEN a.f_age_band <= 2 THEN 'Y' ELSE 'O' END", false);
+                "CASE WHEN a.f_age_band = 9 THEN 'U' WHEN a.f_age_band <= 2 THEN 'Y' ELSE 'O' END", false);
     }
 
     /** {@link #sql} per (month, sex, age): sex and birth date from the person's beneficiary details. */
@@ -1311,7 +1314,7 @@ public class TbIndicatorService {
         String sql = sql(F, params)
                 .replace("         MAX(sr.history_check = 1) hist\n",
                         "         MAX(sr.history_check = 1) hist,\n"
-                                + "         MIN(sr.visit_date) visit, MAX(d.Gender) gender, MAX(d.DOB) dob\n")
+                                + "         MIN(sr.visit_date) visit, MAX(mp.CreatedDate) reg, MAX(d.Gender) gender, MAX(d.DOB) dob\n")
                 .replace(" AND ad.Deleted = 0\n",
                         " AND ad.Deleted = 0\n"
                                 + "  LEFT JOIN " + D + ".i_beneficiarydetails d ON " + IdentityKeys.details(D, "d", "mp")

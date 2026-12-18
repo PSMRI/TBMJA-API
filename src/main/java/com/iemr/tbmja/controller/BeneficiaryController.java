@@ -142,26 +142,24 @@ public class BeneficiaryController extends BaseApiController {
         return size;
     }
 
-    /** Most beneficiaries one export may hold (DB-10). */
-    static final int EXPORT_MAX = 50_000;
+    /** Most beneficiaries one export holds (DB-10): a longer list is cut to its first rows (X-Truncated: true). */
+    static final int EXPORT_MAX = com.iemr.tbmja.web.Export.MAX_ROWS;
 
-    /** DB-10: every row of the (masked) list as CSV / Excel, page by page. */
+    /** DB-10: the (masked) list as CSV / Excel, in one page, up to its first {@link #EXPORT_MAX} rows in list order. */
     @SuppressWarnings("unchecked")
     private ResponseEntity<Object> exportList(HttpServletRequest req, String disease, String format) {
         com.iemr.tbmja.dto.Filters f = filters(req);
-        java.util.List<Map<String, Object>> all = new java.util.ArrayList<>();
-        int size = EXPORT_MAX;   // one page: each page re-runs the count and the sort
-        int page = 0;   // pages are 0-based
-        while (true) {
-            Map<String, Object> data = diseases.get(disease).beneficiaryListView(f, page, size);
-            java.util.List<Map<String, Object>> rows = (java.util.List<Map<String, Object>>) data.get("rows");
-            if (page == 0 && com.iemr.tbmja.support.Num.l(data.get("total")) > EXPORT_MAX) {
-                throw new PageSupport.ApiError(400, "too-many-rows");
-            }
-            all.addAll(rows);
-            if (rows.size() < size || all.size() >= com.iemr.tbmja.support.Num.l(data.get("total")) || all.size() >= EXPORT_MAX) break;
-            page++;
-        }
+        // One page of EXPORT_MAX + 1 rows: whether the list is longer than the cap is decided by the rows of
+        // that one query, never by the count, which is read apart from them and may come from another
+        // reporting generation (the nightly swap can land between the two reads).
+        Map<String, Object> data = diseases.get(disease).beneficiaryListView(f, 0, EXPORT_MAX + 1);
+        java.util.List<Map<String, Object>> all = (java.util.List<Map<String, Object>>) data.get("rows");
+        long total = all.size() > EXPORT_MAX
+                ? Math.max(com.iemr.tbmja.support.Num.l(data.get("total")), all.size())   // longer: the count, at least the rows read
+                : all.size();   // the whole list came back: the rows are the total
+        // cut: the total is the count, read apart from the rows (another reporting generation maybe): an estimate
+        boolean totalExact = all.size() <= EXPORT_MAX;
+        all = com.iemr.tbmja.web.Export.firstRows(all);
         java.util.List<com.iemr.tbmja.web.Export.Column> cols = java.util.List.of(
                 new com.iemr.tbmja.web.Export.Column("Beneficiary ID", "id"),
                 new com.iemr.tbmja.web.Export.Column("Name (masked)", "name"),
@@ -172,7 +170,7 @@ public class BeneficiaryController extends BaseApiController {
                 new com.iemr.tbmja.web.Export.Column("TB case status", "status"),
                 new com.iemr.tbmja.web.Export.Column("Chest X-ray", "cxr"),
                 new com.iemr.tbmja.web.Export.Column("Truenat", "tn"));
-        return com.iemr.tbmja.web.Export.file(format, "beneficiaries", cols, all);
+        return com.iemr.tbmja.web.Export.file(format, "beneficiaries", cols, all, total, totalExact);
     }
 
     /**

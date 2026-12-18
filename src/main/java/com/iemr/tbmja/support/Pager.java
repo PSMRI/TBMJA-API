@@ -44,6 +44,19 @@ public record Pager(int page, int pageSize) {
         return m;
     }
 
+    /**
+     * A copy of {@code body} with its list {@code listKey} cut to this page and a {@code pagingKey} block
+     * ({@link #meta}) for the whole list. {@code body} itself is not changed; returned as is when it has no such list
+     * (null, or the list is null because the figures are unknown).
+     */
+    public Map<String, Object> page(Map<String, Object> body, String listKey, String pagingKey) {
+        if (body == null || !(body.get(listKey) instanceof List<?> all)) return body;
+        Map<String, Object> out = new LinkedHashMap<>(body);
+        out.put(listKey, slice(all));
+        out.put(pagingKey, meta(all.size()));
+        return out;
+    }
+
     private static boolean blank(String s) {
         return s == null || s.isBlank();
     }

@@ -104,6 +104,10 @@ class DashboardEndpointsTest {
         MockHttpServletResponse r = call(url);
         assertEquals(200, r.getStatus(), r.getContentAsString());
         assertTrue(r.getContentAsByteArray().length > 0);
+        assertEquals("false", r.getHeader("X-Truncated"), "a small list is exported whole");
+        assertEquals(r.getHeader("X-Total-Rows"), r.getHeader("X-Exported-Rows"));
+        assertEquals("true", r.getHeader("X-Total-Rows-Exact"), "a whole list's total is exact");
+        assertTrue(r.getHeader("Access-Control-Expose-Headers").contains("X-Total-Rows-Exact"));
     }
 
     @Test
@@ -224,14 +228,30 @@ class DashboardEndpointsTest {
     }
 
     @Test
-    void aHugeBreakdownExportIsRefused() {
+    void aHugeBreakdownExportHoldsItsFirstRowsAndSaysSo() throws Exception {
         List<Map<String, Object>> rows = new java.util.ArrayList<>();
-        Map<String, Object> one = Map.of("id", "1");
-        for (int i = 0; i <= DiseaseDashboardController.EXPORT_MAX; i++) rows.add(one);
-        PageSupport.ApiError e = org.junit.jupiter.api.Assertions.assertThrows(PageSupport.ApiError.class,
-                () -> DiseaseDashboardController.exportBreakdown("csv", Map.of("level", "village", "rows", rows)));
-        assertEquals("too-many-rows", e.getMessage());
+        for (int i = 1; i <= DiseaseDashboardController.EXPORT_MAX + 5; i++) rows.add(Map.of("id", String.valueOf(i)));
+        org.springframework.http.ResponseEntity<Object> r =
+                DiseaseDashboardController.exportBreakdown("csv", Map.of("level", "village", "rows", rows));
+        assertEquals(200, r.getStatusCode().value());
+        assertEquals(String.valueOf(DiseaseDashboardController.EXPORT_MAX + 5), r.getHeaders().getFirst("X-Total-Rows"));
+        assertEquals(String.valueOf(DiseaseDashboardController.EXPORT_MAX), r.getHeaders().getFirst("X-Exported-Rows"));
+        assertEquals("true", r.getHeaders().getFirst("X-Truncated"));
+        String csv = new String((byte[]) r.getBody(), java.nio.charset.StandardCharsets.UTF_8);
+        String[] lines = csv.split("\r\n");
+        assertEquals(DiseaseDashboardController.EXPORT_MAX + 1, lines.length, "header + the first rows");
+        assertTrue(lines[lines.length - 1].startsWith(DiseaseDashboardController.EXPORT_MAX + ","), lines[lines.length - 1]);
         // no level: generic header and name
         assertEquals(200, DiseaseDashboardController.exportBreakdown("csv", null).getStatusCode().value());
+    }
+
+    @Test
+    void aSmallBreakdownExportIsWholeAndSaysSo() {
+        org.springframework.http.ResponseEntity<Object> r = DiseaseDashboardController.exportBreakdown("xlsx",
+                Map.of("level", "district", "rows", List.of(Map.of("id", "1"), Map.of("id", "2"))));
+        assertEquals("2", r.getHeaders().getFirst("X-Total-Rows"));
+        assertEquals("2", r.getHeaders().getFirst("X-Exported-Rows"));
+        assertEquals("false", r.getHeaders().getFirst("X-Truncated"));
+        assertTrue(r.getHeaders().getFirst("Access-Control-Expose-Headers").contains("X-Truncated"));
     }
 }

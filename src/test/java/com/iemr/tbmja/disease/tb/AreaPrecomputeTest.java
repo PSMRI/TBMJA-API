@@ -206,7 +206,7 @@ class AreaPrecomputeTest {
         onlyFrom.to = "";
         assertTrue(t.breakdownAggSql(onlyFrom, new HashMap<>()).contains("((a.sym_next IS NOT NULL)) OR"));
         String all = t.breakdownAggSql(new Filters(), new HashMap<>());
-        assertTrue(all.contains("a.f_month month") && all.contains("WHEN a.f_month IS NULL THEN 'O'") && all.contains("(a.f_sym = 1)"));
+        assertTrue(all.contains("a.f_month month") && all.contains("WHEN a.f_age_band <= 2 THEN 'Y'") && !all.contains("WHEN a.f_month IS NULL THEN 'O'") && all.contains("(a.f_sym = 1)"));
         String reg = t.breakdownAggSql(byRegistration(), new HashMap<>());
         assertTrue(reg.contains("a.r_month month, a.sex sex, a.r_age age"));
         assertTrue(reg.contains("WHERE a.first = 1 AND a.reg_day >= :from"));
@@ -252,7 +252,7 @@ class AreaPrecomputeTest {
         assertTrue(t.sputumCollected(DashboardFixtures.dated()) >= 0);
         assertNotNull(t.indicators(DashboardFixtures.dated()));
         assertTrue(fake.ran("sp.is_sputum_collected = 1"));
-        assertTrue(fake.ran("TIMESTAMPDIFF(YEAR, m.dob, m.created_date) <= 15 THEN 'Y' ELSE 'O' END age"));
+        assertTrue(fake.ran("TIMESTAMPDIFF(YEAR, m.dob, COALESCE(m.created_date, CURDATE())) <= 15 THEN 'Y' ELSE 'O' END age"));
         assertFalse(fake.ran("tbmja_agg_reg_area"));
     }
 

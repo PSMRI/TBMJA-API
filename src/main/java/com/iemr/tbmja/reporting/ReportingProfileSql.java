@@ -370,7 +370,7 @@ final class ReportingProfileSql {
     static String regArea(String R) {
         return "SELECT g.state_id, g.district_id, g.tu_id, g.facility_id, g.village_id, g.vanset_id, g.day,\n"
                 + "       g.perm_state, g.perm_district, g.perm_sub_district, g.team_van_id, g.team_name, g.sex, g.reached,\n"
-                + "       CASE WHEN m.dob IS NULL THEN 'U' WHEN TIMESTAMPDIFF(YEAR, m.dob, m.created_date) <= 15 THEN 'Y' ELSE 'O' END r_age,\n"
+                + "       CASE WHEN m.dob IS NULL THEN 'U' WHEN TIMESTAMPDIFF(YEAR, m.dob, COALESCE(m.created_date, CURDATE())) <= 15 THEN 'Y' ELSE 'O' END r_age,\n"
                 + "       " + AREA_CAMP + ", COUNT(*) people\n"
                 + "FROM " + R + ".tbmja_stg_ben_agg g\n"
                 + "JOIN " + R + ".tbmja_fact_ben_map_new m ON m.ben_reg_id = g.ben_reg_id\n"
@@ -467,12 +467,12 @@ final class ReportingProfileSql {
      * tbmja_agg_unscreened (TbScreeningService.unscreenedAgg) with what the registration date and the camp-status
      * limit need: each person's row (reg = 1) with their registration day and whether they were ever screened with a
      * symptom answer (scr_ever), and their symptom-answer days (reg = 0), once per camp day (Reporting.areaWhere).
-     * child15 is as of the run, as on tbmja_agg_unscreened.
+     * child15 is on the registration date, as on tbmja_agg_unscreened.
      */
     static String unscreenedArea(String R) {
         return "SELECT g.state_id, g.district_id, g.tu_id, g.facility_id, g.village_id, g.vanset_id, g.sex,\n"
                 + "       g.sex = 'F' AND IFNULL(b.pregnant, 0) = 1 preg,\n"
-                + "       m.dob IS NOT NULL AND TIMESTAMPDIFF(YEAR, m.dob, CURDATE()) <= 15 child15,\n"
+                + "       m.dob IS NOT NULL AND TIMESTAMPDIFF(YEAR, m.dob, COALESCE(m.created_date, CURDATE())) <= 15 child15,\n"
                 + "       e.reg, e.reg_day, e.scr_ever, e.day, e.prev_day, e.first,\n"
                 + "       " + AREA_CAMP + ", COUNT(*) people\n"
                 + "FROM (\n"
@@ -499,8 +499,8 @@ final class ReportingProfileSql {
      * The screened matrix (TbScreeningService.matrixAgg) and the outcomes per month, sex and age
      * (TbIndicatorService.breakdownAggSql) pre-computed for the registration date and the camp-status limit, as
      * tbmja_agg_matrix_day: one row per person and screening day (each person once per camp day), first in a period
-     * on the row whose day is in it and whose prev_day is before it. On it: the band of their age that day
-     * (age_band, at its first visit time) and their next day on or after it with a symptomatic, asymptomatic or
+     * on the row whose day is in it and whose prev_day is before it. On it: the band of their age on their
+     * registration date (age_band, as every dashboard age) and their next day on or after it with a symptomatic, asymptomatic or
      * history answer (sym_next, asym_next, hist_next): they had one in the period when that day is in it. Their first
      * row also holds the same for all their days (f_*, f_month: month of their first visit) and their registration
      * (reg_day, r_month, r_age: Y up to 15 years old on the registration time, O older, U no birth date).
@@ -512,14 +512,14 @@ final class ReportingProfileSql {
         return "SELECT g.state_id, g.district_id, g.tu_id, g.facility_id, g.village_id, g.vanset_id, g.sex,\n"
                 + "       g.sex = 'F' AND IFNULL(b.pregnant, 0) = 1 preg,\n"
                 + "       g.cxr, g.xpres, g.tested, g.pos, g.rif, g.drtb, g.tx, COALESCE(b.sputc, 0) sputc, e.day, e.prev_day, e.first,\n"
-                + "       " + Reporting.ageBand("m.dob", "COALESCE(e.ts, CURDATE())") + " age_band,\n"
+                + "       " + Reporting.ageBand("m.dob", "COALESCE(m.created_date, CURDATE())") + " age_band,\n"
                 + "       e.sym_next, e.asym_next, e.hist_next,\n"
-                + "       " + first.formatted(Reporting.ageBand("m.dob", "COALESCE(e.f_ts, CURDATE())"), "f_age_band") + ",\n"
+                + "       " + first.formatted(Reporting.ageBand("m.dob", "COALESCE(m.created_date, CURDATE())"), "f_age_band") + ",\n"
                 + "       " + first.formatted("DATE_FORMAT(e.f_ts, '%Y-%m')", "f_month") + ",\n"
                 + "       " + first.formatted("e.f_sym", "f_sym") + ", " + first.formatted("e.f_asym", "f_asym") + ", "
                 + first.formatted("e.f_hist", "f_hist") + ",\n"
                 + "       " + first.formatted("g.day", "reg_day") + ", " + first.formatted("DATE_FORMAT(m.created_date, '%Y-%m')", "r_month") + ",\n"
-                + "       " + first.formatted("CASE WHEN m.dob IS NULL THEN 'U' WHEN TIMESTAMPDIFF(YEAR, m.dob, m.created_date) <= 15"
+                + "       " + first.formatted("CASE WHEN m.dob IS NULL THEN 'U' WHEN TIMESTAMPDIFF(YEAR, m.dob, COALESCE(m.created_date, CURDATE())) <= 15"
                 + " THEN 'Y' ELSE 'O' END", "r_age") + ",\n"
                 + "       " + AREA_CAMP + ", COUNT(*) people\n"
                 + "FROM (\n"
@@ -655,7 +655,7 @@ final class ReportingProfileSql {
     /**
      * The analysis slice by screening date (TbScreeningService.analysisSliceAgg, dateBasis=screening): one row per
      * person and day of their live (del0) screening rows with a visit date. A person counts on their first day in
-     * the period (prev_day before it); their age band is on that day's first visit (the first in the period), and
+     * the period (prev_day before it); their age band is on their registration date (as every dashboard age), and
      * sp_next / sn_next (their next day, from this one, with sym_present / sym_no = 1) say whether a row in the
      * period has it. Each row once per camp day of the person (Reporting.areaWhere).
      */
@@ -663,7 +663,7 @@ final class ReportingProfileSql {
         String next = "MIN(CASE WHEN d.%s = 1 THEN d.day END) OVER (PARTITION BY d.ben_reg_id\n"
                 + "           ORDER BY d.day DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) %s";
         return "SELECT g.state_id, g.district_id, g.tu_id, g.facility_id, g.village_id, g.vanset_id, g.sex,\n"
-                + "       " + Reporting.ageBand("m.dob", "COALESCE(e.ts, m.created_date, CURDATE())") + " age_band,\n"
+                + "       " + Reporting.ageBand("m.dob", "COALESCE(m.created_date, CURDATE())") + " age_band,\n"
                 + "       g.pos, IFNULL(b.a_tn, 0) a_tn, IFNULL(b.a_cxr, 0) a_cxr, e.day, e.prev_day, e.first, e.sp_next, e.sn_next,\n"
                 + "       " + AREA_CAMP + ", COUNT(*) people\n"
                 + "FROM (\n"
