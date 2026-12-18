@@ -34,16 +34,48 @@ public final class Export {
         throw new PageSupport.ApiError(400, "bad-format");
     }
 
+    /** Most rows one export holds: a longer list is cut to its first MAX_ROWS rows (X-Truncated: true). */
+    public static final int MAX_ROWS = 50_000;
+
+    /** Rows in the whole list, before the cut. */
+    public static final String TOTAL_ROWS = "X-Total-Rows";
+    /** Rows in the file. */
+    public static final String EXPORTED_ROWS = "X-Exported-Rows";
+    /** "true" when the file holds only the first {@link #MAX_ROWS} rows of the list. */
+    public static final String TRUNCATED = "X-Truncated";
+
+    /** A whole list as a file: {@code rows} is every row there is. */
     public static ResponseEntity<Object> file(String format, String baseName, List<Column> cols, List<Map<String, Object>> rows) {
+        return file(format, baseName, cols, rows, rows.size());
+    }
+
+    /**
+     * {@code rows} as a file, with {@code totalRows} the size of the whole list they come from: X-Total-Rows,
+     * X-Exported-Rows and X-Truncated (totalRows above the rows sent) say whether the file is the whole list.
+     * The headers are exposed to the browser, so a dashboard on another origin can read them too.
+     */
+    public static ResponseEntity<Object> file(String format, String baseName, List<Column> cols, List<Map<String, Object>> rows,
+                                              long totalRows) {
         byte[] body = "csv".equals(format) ? csv(cols, rows) : xlsx(cols, rows);
         String name = baseName + ("csv".equals(format) ? ".csv" : ".xlsx");
         MediaType type = "csv".equals(format)
                 ? new MediaType("text", "csv", StandardCharsets.UTF_8)
                 : MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        long total = Math.max(totalRows, rows.size());
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + name + "\"")
+                .header(TOTAL_ROWS, String.valueOf(total))
+                .header(EXPORTED_ROWS, String.valueOf(rows.size()))
+                .header(TRUNCATED, String.valueOf(total > rows.size()))
+                .header(HttpHeaders.ACCESS_CONTROL_EXPOSE_HEADERS,
+                        String.join(", ", HttpHeaders.CONTENT_DISPOSITION, TOTAL_ROWS, EXPORTED_ROWS, TRUNCATED))
                 .contentType(type)
                 .body(body);
+    }
+
+    /** The first {@link #MAX_ROWS} of {@code rows} (all of them when there are fewer). */
+    public static <T> List<T> firstRows(List<T> rows) {
+        return rows.size() <= MAX_ROWS ? rows : rows.subList(0, MAX_ROWS);
     }
 
     static byte[] csv(List<Column> cols, List<Map<String, Object>> rows) {

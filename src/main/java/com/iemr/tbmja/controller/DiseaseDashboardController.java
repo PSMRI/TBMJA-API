@@ -134,8 +134,8 @@ public class DiseaseDashboardController extends BaseApiController {
         return out;
     }
 
-    /** Most rows one breakdown export may hold, as the other exports. */
-    static final int EXPORT_MAX = 50_000;
+    /** Most rows one breakdown export holds, as the other exports: a longer breakdown is cut to its first rows. */
+    static final int EXPORT_MAX = com.iemr.tbmja.web.Export.MAX_ROWS;
 
     /** Column header of the area id and name per breakdown level. */
     static final Map<String, String> LEVEL_LABELS = Map.of(
@@ -146,7 +146,8 @@ public class DiseaseDashboardController extends BaseApiController {
     static ResponseEntity<Object> exportBreakdown(String format, Map<String, Object> body) {
         List<Map<String, Object>> rows = body != null && body.get("rows") instanceof List<?> l
                 ? (List<Map<String, Object>>) l : List.of();
-        if (rows.size() > EXPORT_MAX) throw new PageSupport.ApiError(400, "too-many-rows");
+        long total = rows.size();
+        rows = com.iemr.tbmja.web.Export.firstRows(rows);   // a longer list: its first EXPORT_MAX rows, in the breakdown's order
         String level = body == null || body.get("level") == null ? "area" : String.valueOf(body.get("level"));
         String label = LEVEL_LABELS.getOrDefault(level, "Area");
         List<com.iemr.tbmja.web.Export.Column> cols = List.of(
@@ -164,7 +165,7 @@ public class DiseaseDashboardController extends BaseApiController {
                 new com.iemr.tbmja.web.Export.Column("TB detected", "detected"),
                 new com.iemr.tbmja.web.Export.Column("Started treatment", "treated"),
                 new com.iemr.tbmja.web.Export.Column("Yield per lakh", "yieldPerLakh"));
-        return com.iemr.tbmja.web.Export.file(format, level + "-breakdown", cols, rows);
+        return com.iemr.tbmja.web.Export.file(format, level + "-breakdown", cols, rows, total);
     }
 
     /** Coverage % below which an area needs a mop-up camp (the same setting as the camps' mop-up count). */
@@ -199,7 +200,18 @@ public class DiseaseDashboardController extends BaseApiController {
      */
     @GetMapping({"/api/dashboard/followup", "/api/{disease}/dashboard/followup"})
     public ResponseEntity<Object> followUp(HttpServletRequest req, @PathVariable(required = false) String disease) {
-        return respond(req, () -> explained(disease, "followup", program(disease).followUp(filters(req))));
+        return respond(req, () -> {
+            // byDistrict and teamBacklog are paged on their own (1-based, pageSize 1-500, default the first 50);
+            // the list counts still cover everyone
+            Pager districts = Pager.of(param(req, "districtPage"), param(req, "districtPageSize"));
+            Pager teams = Pager.of(param(req, "teamPage"), param(req, "teamPageSize"));
+            return explained(disease, "followup", pagedFollowUp(program(disease).followUp(filters(req)), districts, teams));
+        });
+    }
+
+    /** The follow-up body with byDistrict and teamBacklog cut to their pages, plus byDistrictPaging / teamBacklogPaging. */
+    static Map<String, Object> pagedFollowUp(Map<String, Object> body, Pager districts, Pager teams) {
+        return teams.page(districts.page(body, "byDistrict", "byDistrictPaging"), "teamBacklog", "teamBacklogPaging");
     }
 
     @GetMapping({"/api/dashboard/unscreened", "/api/{disease}/dashboard/unscreened"})

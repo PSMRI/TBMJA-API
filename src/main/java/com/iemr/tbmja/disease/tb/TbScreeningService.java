@@ -636,7 +636,7 @@ public class TbScreeningService {
                   GROUP BY s.ben_reg_id
                 ) p""",
                 "sums", analysisSums("1"), "sex", sexCode("MAX(d.Gender)"),
-                "band", com.iemr.tbmja.reporting.Reporting.ageBand("MAX(d.DOB)", "COALESCE(MIN(s.visit_date), MAX(mp.CreatedDate), CURDATE())"),
+                "band", com.iemr.tbmja.reporting.Reporting.ageBand("MAX(d.DOB)", "COALESCE(MAX(mp.CreatedDate), CURDATE())"),
                 "symP", symP, "permJoin", permJoin("s.ben_reg_id"), "geoJoin", scrGeo.joinSql(),
                 "details", detailsFromMap(), "flags", suspectedFlagsJoin("s.ben_reg_id"), "geoSql", scrGeo.sql());
         Map<String, Object> row = first(NativeQueryRepository.checked("analysis.slice", () -> db.iemr(sql, scrGeo.params())));
@@ -666,7 +666,7 @@ public class TbScreeningService {
                   GROUP BY s.ben_reg_id
                 ) p""",
                 "sums", analysisSums("1"), "sex", sexCode("MAX(m.gender)"),
-                "band", com.iemr.tbmja.reporting.Reporting.ageBand("MAX(m.dob)", "COALESCE(MIN(s.visit_date), MAX(m.created_date), CURDATE())"),
+                "band", com.iemr.tbmja.reporting.Reporting.ageBand("MAX(m.dob)", "COALESCE(MAX(m.created_date), CURDATE())"),
                 "screen", reporting.table("tbmja_fact_tb_screen"),
                 "map", reporting.table("tbmja_fact_ben_map"), "ben", reporting.table("tbmja_fact_ben"),
                 // dateBasis=screening: people with a screening row in the period, else registered in it (as before)
@@ -1323,7 +1323,7 @@ public class TbScreeningService {
         String sql = "SELECT " + String.join(",\n       ", matrixSums(true)) + "\n"
                 + "FROM (\n"
                 + "  SELECT sc.ben_reg_id ben, MAX(sc.sym_yes = 1 OR sc.asym_yes = 1) sym, MAX(sc.sym_yes) sympt,\n"
-                + "         MIN(sc.visit_date) visit, MAX(m.gender) gender, MAX(m.dob) dob\n"
+                + "         MIN(sc.visit_date) visit, MAX(m.created_date) reg, MAX(m.gender) gender, MAX(m.dob) dob\n"
                 + "  FROM " + reporting.table("tbmja_fact_tb_screen") + " sc\n"
                 + "  JOIN " + reporting.table("tbmja_fact_ben_map") + " m ON m.ben_reg_id = sc.ben_reg_id\n"
                 + "  WHERE 1 = 1 " + reporting.mapWhere(F, "m", p) + " " + Reporting.regDate("m", F)
@@ -1337,7 +1337,7 @@ public class TbScreeningService {
 
     /**
      * {@link #matrixReporting} as SUMs over tbmja_agg_matrix_day: each person on their first day in the period,
-     * aged on it; a symptom answer (sym: 1.0, sympt: sympotomatic 'Yes') in the period = their next such day is on
+     * aged on their registration date; a symptom answer (sym: 1.0, sympt: sympotomatic 'Yes') in the period = their next such day is on
      * or before to. Presumptive (1.2) = sympt in the period OR a.xpres. By registration date or with a camp-window
      * limit the same over tbmja_agg_person_day; null when that table cannot answer F (Reporting.areaWhere).
      */
@@ -1493,10 +1493,10 @@ public class TbScreeningService {
             {"a30", "Adults >30–60 yrs", "By age", ""}, {"a60", "Adults >60 yrs", "By age", ""},
             {"aU", "Age not recorded", "By age", ""}, {"ALL", "Total", "Total", ""}};
 
-    /** Condition for one matrix bucket on the per-person row {@code p}. */
+    /** Condition for one matrix bucket on the per-person row {@code p}; age on the registration date (p.reg). */
     String matrixBucketSql(String k) {
         String sex = "UPPER(IFNULL(p.gender, ''))";
-        String age = "TIMESTAMPDIFF(YEAR, p.dob, COALESCE(p.visit, CURDATE()))";
+        String age = "TIMESTAMPDIFF(YEAR, p.dob, COALESCE(p.reg, CURDATE()))";
         return switch (k) {
             case "ALL" -> "1 = 1";
             case "M" -> sex + " LIKE 'M%'";
@@ -1565,6 +1565,7 @@ public class TbScreeningService {
                          MAX(sr.sympotomatic = 'Yes' OR sr.asymptomatic = 'Yes') sym,
                          MAX(sr.sympotomatic = 'Yes') sympt,
                          MIN(sr.visit_date) visit,
+                         MAX(mp.CreatedDate) reg,
                          MAX(d.Gender) gender,
                          MAX(d.DOB) dob
                   FROM ${I}.tb_screening sr
@@ -1653,7 +1654,7 @@ public class TbScreeningService {
                     OR UPPER(IFNULL(d.Gender,'')) LIKE 'T%') THEN mp.BenRegId END) unknown,
                   0 noId,
                   COUNT(DISTINCT CASE WHEN ${ns} AND UPPER(IFNULL(d.Gender,'')) LIKE 'F%' AND ${pregnant} THEN mp.BenRegId END) pregnant,
-                  COUNT(DISTINCT CASE WHEN ${ns} AND d.DOB IS NOT NULL AND TIMESTAMPDIFF(YEAR, d.DOB, CURDATE()) <= 15 THEN mp.BenRegId END) children15
+                  COUNT(DISTINCT CASE WHEN ${ns} AND d.DOB IS NOT NULL AND TIMESTAMPDIFF(YEAR, d.DOB, COALESCE(mp.CreatedDate, CURDATE())) <= 15 THEN mp.BenRegId END) children15
                 FROM ${D}.i_beneficiarymapping mp
                 INNER JOIN ${D}.i_beneficiaryaddress ad ON ${ADDR_MP} AND ad.Deleted = 0
                 ${details}
@@ -1740,7 +1741,7 @@ public class TbScreeningService {
                     OR ${g} LIKE 'T%') THEN m.ben_reg_id END) unknown,
                   0 noId,
                   COUNT(DISTINCT CASE WHEN ${ns} AND ${g} LIKE 'F%' AND b.pregnant = 1 THEN m.ben_reg_id END) pregnant,
-                  COUNT(DISTINCT CASE WHEN ${ns} AND m.dob IS NOT NULL AND TIMESTAMPDIFF(YEAR, m.dob, CURDATE()) <= 15 THEN m.ben_reg_id END) children15
+                  COUNT(DISTINCT CASE WHEN ${ns} AND m.dob IS NOT NULL AND TIMESTAMPDIFF(YEAR, m.dob, COALESCE(m.created_date, CURDATE())) <= 15 THEN m.ben_reg_id END) children15
                 FROM ${map} m
                 LEFT JOIN ${ben} b ON b.ben_reg_id = m.ben_reg_id
                 LEFT JOIN (
@@ -1779,10 +1780,7 @@ public class TbScreeningService {
             // PW built directly: replacing "p.ben" would also rewrite p.ben_id inside pregnantExists
             parts.add("AND " + ("PW".equals(F.group)
                     ? "UPPER(IFNULL(d.Gender, '')) LIKE 'F%' AND " + pregnantExists("m.BenRegId")
-                    : matrixBucketSql(F.group).replace("p.visit", tpl("""
-                                    (SELECT MIN(fv.visit_date) FROM ${I}.tb_screening fv
-                                     WHERE fv.ben_reg_id = m.BenRegId AND (fv.deleted = 0 OR fv.deleted IS NULL) ${dates})""",
-                                    "dates", Reporting.screenDate("fv.visit_date", F)))
+                    : matrixBucketSql(F.group).replace("p.reg", "m.CreatedDate")
                             .replace("p.gender", "d.Gender").replace("p.dob", "d.DOB")));
         }
         String outcome = F.outcome.isEmpty() && !F.group.isEmpty() ? "scr" : F.outcome;
@@ -1856,7 +1854,7 @@ public class TbScreeningService {
             List<Map<String, Object>> raw = db.identity(tpl("""
                     SELECT m.BenRegId id, d.FirstName, d.MiddleName, d.LastName, d.Gender, d.DOB,
                                   ad.PermVillage village, ad.PermVillageId villageId, ad.PermDistrict district,
-                                  COALESCE(d.CreatedDate, m.CreatedDate) CreatedDate,
+                                  COALESCE(d.CreatedDate, m.CreatedDate) CreatedDate, m.CreatedDate RegDate,
                                   (SELECT DATE_FORMAT(MAX(sr.visit_date), '%Y-%m-%d') FROM ${I}.tb_screening sr
                                     WHERE sr.ben_reg_id = m.BenRegId AND (sr.deleted = 0 OR sr.deleted IS NULL)) screeningDate
                            ${fromWhere}
@@ -1910,7 +1908,7 @@ public class TbScreeningService {
         Map<String, Object> meta = Limits.pageMeta(win.page(), win.size(), get(countRow, "total"));
         List<Map<String, Object>> keys = db.iemr("SELECT m.ben_reg_id, m.details_id, m.gender, m.dob, m.perm_village,\n"
                 + "       m.village_id, m.perm_district, m.sort_date, m.first_name, m.middle_name, m.last_name,\n"
-                + "       m.tu_id, m.team_van_id, m.team_name\n" + fromWhere
+                + "       m.tu_id, m.team_van_id, m.team_name, m.created_date\n" + fromWhere
                 + "\nORDER BY m.sort_date DESC, m.ben_reg_id DESC, m.id DESC\nLIMIT " + meta.get("size") + " OFFSET " + meta.get("offset"), p);
 
         Set<Object> benIds = new LinkedHashSet<>();
@@ -1936,6 +1934,8 @@ public class TbScreeningService {
             r.put("villageId", k.get("village_id"));
             r.put("district", k.get("perm_district"));
             r.put("CreatedDate", k.get("sort_date"));
+            // registration date: the list age is on it, as every dashboard age
+            r.put("RegDate", k.get("created_date"));
             r.put("screeningDate", screened.get(Num.l(k.get("ben_reg_id"))));
             // TB unit of the address village, and the camp team (van) that registered the person
             r.put("tuId", k.get("tu_id"));
@@ -1999,7 +1999,7 @@ public class TbScreeningService {
         Map<String, Object> meta = Limits.pageMeta(win.page(), win.size(), get(countRow, "total"));
         List<Map<String, Object>> keys = db.iemr("SELECT m.ben_reg_id, m.details_id, m.gender, m.dob, m.perm_village,\n"
                 + "       m.village_id, m.perm_district, m.sort_date, m.first_name, m.middle_name, m.last_name,\n"
-                + "       m.tu_id, m.team_van_id, m.team_name\n" + fromWhere
+                + "       m.tu_id, m.team_van_id, m.team_name, m.created_date\n" + fromWhere
                 + "\nORDER BY m.sort_date DESC, m.ben_reg_id DESC, m.id DESC\nLIMIT " + meta.get("size") + " OFFSET " + meta.get("offset"), p);
         Set<Object> benIds = new LinkedHashSet<>();
         for (Map<String, Object> k : keys) benIds.add(Num.l(k.get("ben_reg_id")));
@@ -2024,9 +2024,7 @@ public class TbScreeningService {
             parts.add("AND " + ("PW".equals(F.group)
                     ? "UPPER(IFNULL(m.gender, '')) LIKE 'F%' AND EXISTS (SELECT 1 FROM " + ben
                             + " pb WHERE pb.ben_reg_id = m.ben_reg_id AND pb.pregnant = 1)"
-                    : matrixBucketSql(F.group).replace("p.visit", "(SELECT MIN(fv.visit_date) FROM "
-                                    + reporting.table("tbmja_fact_tb_screen") + " fv WHERE fv.ben_reg_id = m.ben_reg_id "
-                                    + Reporting.screenDate("fv.visit_date", F) + ")")
+                    : matrixBucketSql(F.group).replace("p.reg", "m.created_date")
                             .replace("p.gender", "m.gender").replace("p.dob", "m.dob")));
         }
         String outcome = F.outcome.isEmpty() && !F.group.isEmpty() ? "scr" : F.outcome;
@@ -2275,7 +2273,7 @@ public class TbScreeningService {
                 r.put("tn", tnLabel(diag, sus, screening));
                 r.put("status", caseStatus(conf, sus, diag, screening != null ? screening : visit));
             }
-            Integer age = ageFromDob(r.get("DOB"));
+            Integer age = ageFromDob(r.get("DOB"), r.get("RegDate"));
             Object sex = or(sexLabel(r.get("Gender")), r.get("Gender"), "—");
             r.put("ageSex", age == null ? sex : (age < 1 ? "<1" : String.valueOf(age)) + " yrs · " + jsStr(sex));
         }
@@ -2705,7 +2703,7 @@ public class TbScreeningService {
             // branches find every row "m.BenRegId = :id OR d.BeneficiaryRegID = :id" finds, without reading
             // every mapping (an unknown id took 14 s on 1 M people).
             String card = tpl("""
-                    SELECT d.*, m.BenRegId, m.BenAccountID,
+                    SELECT d.*, m.BenRegId, m.BenAccountID, m.CreatedDate RegDate,
                            (SELECT r.reproductiveStatusId FROM ${D}.i_beneficiarydetails_rmnch r
                                  WHERE r.BeneficiaryRegID = m.BenRegId AND r.reproductiveStatusId IN (1, 2)
                                  ORDER BY r.beneficiaryDetails_RmnchId DESC LIMIT 1) rmnchReproductiveStatusId
@@ -2822,7 +2820,8 @@ public class TbScreeningService {
                 + "       m.is_death, m.religion, m.community, m.occupation, m.education, m.literacy_status LiteracyStatus,\n"
                 + "       m.marital_status MaritalStatus, m.nikshay_id nikshayId, m.perm_state PermState,\n"
                 + "       m.perm_district PermDistrict, m.perm_sub_district PermSubDistrict, m.perm_village PermVillage,\n"
-                + "       m.village_id PermVillageId, m.perm_pin_code PermPinCode, m.preferred_phone PreferredPhoneNum\n"
+                + "       m.village_id PermVillageId, m.perm_pin_code PermPinCode, m.preferred_phone PreferredPhoneNum,\n"
+                + "       m.created_date RegDate\n"
                 + "FROM " + reporting.table("tbmja_fact_ben_map") + " m\nWHERE m.details_id IS NOT NULL AND ";
         // the person's mapping row, else the one whose details row is :id's (as the live card)
         Map<String, Object> row = first(db.iemr(person + "m.ben_reg_id = :id ORDER BY m.id LIMIT 1", pid));
@@ -2837,7 +2836,7 @@ public class TbScreeningService {
 
         Map<String, Object> details = new LinkedHashMap<>();
         for (String k : List.of("FirstName", "MiddleName", "LastName", "Gender", "DOB", "is_death", "religion", "community",
-                "occupation", "education", "LiteracyStatus", "MaritalStatus", "nikshayId", "BenRegId", "BenAccountID")) {
+                "occupation", "education", "LiteracyStatus", "MaritalStatus", "nikshayId", "BenRegId", "BenAccountID", "RegDate")) {
             details.put(k, row.get(k));
         }
         Map<String, Object> repro = newest(prof, "rmr", row.get("BenRegId"), "rid");
@@ -3459,10 +3458,16 @@ public class TbScreeningService {
     }
 
     private static Integer ageFromDob(Object dob) {
+        return ageFromDob(dob, null);
+    }
+
+    /** Whole years from the birth date to {@code at} (the registration date; today when it is missing). */
+    static Integer ageFromDob(Object dob, Object at) {
         if (!truthy(dob)) return null;
         ZonedDateTime d = Fmt.toDate(dob);
         if (d == null) return null;
-        ZonedDateTime t = ZonedDateTime.now(Fmt.IST);
+        ZonedDateTime on = truthy(at) ? Fmt.toDate(at) : null;
+        ZonedDateTime t = on != null ? on : ZonedDateTime.now(Fmt.IST);
         int a = t.getYear() - d.getYear();
         int m = t.getMonthValue() - d.getMonthValue();
         if (m < 0 || (m == 0 && t.getDayOfMonth() < d.getDayOfMonth())) a -= 1;
@@ -3626,7 +3631,7 @@ public class TbScreeningService {
         Object id = d.get("BeneficiaryRegID");
         String fullName = joinTruthy(" ", d.get("FirstName"), d.get("MiddleName"), d.get("LastName"));
         String name = Fmt.maskName(fullName);
-        Integer age = ageFromDob(d.get("DOB"));
+        Integer age = ageFromDob(d.get("DOB"), d.get("RegDate"));
         Object sex = sexLabel(d.get("Gender"));
         String status = caseStatus(p.conf(), p.sus(), p.diag(), p.screening());
         boolean dead = truthy(or(flag(d.get("is_death")), get(p.conf(), "date_of_death")));

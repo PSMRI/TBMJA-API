@@ -202,7 +202,7 @@ final class TbExplanations {
                 .recordsCounted(SCREENED_PEOPLE)
                 .formula("Sex rows add up to the indicator's value; age rows add up to the indicator's value. "
                         + "At community level equals the value, because every screening is done at a community camp.")
-                .dateRule("Age is worked out on the person's first TB screening visit in the selected dates."
+                .dateRule("Age is worked out on the person's registration date."
                         + DATES_DEFAULT)
                 .filterRules(GEO_FILTERS)
                 .eligibility("Same people as the indicator. 3.3 repeats the rows of 3.0.")
@@ -372,7 +372,7 @@ final class TbExplanations {
     static Map<String, Object> matrix() {
         String filters = GEO_FILTERS + " Each row is one sex or age group.";
         String eligibility = "Sex rows and age rows each add up to Total. Pregnant women are part of Female and are not added again. "
-                + "Age is worked out at the person's first screening visit.";
+                + "Age is worked out on the person's registration date.";
         String missing = MISSING_ADDRESS + " People with no sex or no date of birth are shown in the not-recorded rows.";
         List<Metric> m = new ArrayList<>();
         m.add(metric("scr", "Screened").count()
@@ -444,7 +444,7 @@ final class TbExplanations {
         UNSCREENED.put("pregnant", new String[] {"Not screened: pregnant women",
                 "Not-yet-screened women recorded as pregnant; part of female, not added again."});
         UNSCREENED.put("children15", new String[] {"Not screened: children ≤15",
-                "Not-yet-screened people aged 15 years or under today, from their date of birth."});
+                "Not-yet-screened people aged 15 years or under on their registration date, from their date of birth."});
     }
 
     /** The unscreened count {@code key}, under the response id {@code id}. */
@@ -593,12 +593,12 @@ final class TbExplanations {
                 .meaning("The age band (0–15, 16–30, 31–60, over 60 years) with the most screened people.")
                 .formula("The band with the highest count; on a tie, the younger band.")
                 .recordsCounted(sliceRecords).dateRule(sliceDate).filterRules(GEO_FILTERS)
-                .eligibility("Age is worked out at the person's first screening visit.")
+                .eligibility("Age is worked out on the person's registration date.")
                 .missingValues(MISSING_ADDRESS + " People with no date of birth are left out of the bands."));
         m.add(metric("Pending children ≤15", "Pending children ≤15").count()
                 .meaning("Registered children aged 15 years or under who have not been screened yet.")
                 .recordsCounted(ENUMERATED).dateRule(UNSCREENED_DATE).filterRules(GEO_FILTERS)
-                .eligibility(SCREENED_RULE + " Age is worked out today from the date of birth.")
+                .eligibility(SCREENED_RULE + " Age is worked out on the registration date from the date of birth.")
                 .missingValues(MISSING_ADDRESS + " People with no date of birth are not counted here."));
         return Explanation.of(
                 "Pie charts and insight cards for the selected area and dates: screening coverage, who was screened "

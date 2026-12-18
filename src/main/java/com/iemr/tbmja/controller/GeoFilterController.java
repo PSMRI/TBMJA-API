@@ -85,13 +85,14 @@ public class GeoFilterController extends BaseApiController {
     public ResponseEntity<Object> geoList(HttpServletRequest req) {
         String format = com.iemr.tbmja.web.Export.format(param(req, "format"));
         if (format != null) {
-            // DB-10 export: every row of the list (not just one page), same filters, as CSV or Excel.
+            // DB-10 export: the list's rows (not just one page; the first 50,000 of a longer list), same filters, as CSV or Excel.
             return respond(req, () -> {
                 Map<String, Object> all = coverage.listAll(filters(req), param(req, "level"), param(req, "status"), param(req, "q"));
                 @SuppressWarnings("unchecked")
                 List<Map<String, Object>> rows = (List<Map<String, Object>>) all.get("rows");
                 return com.iemr.tbmja.web.Export.file(format, all.get("level") + "-" + all.get("status"),
-                        com.iemr.tbmja.service.CoverageService.exportColumns(param(req, "level")), rows);
+                        com.iemr.tbmja.service.CoverageService.exportColumns(param(req, "level")), rows,
+                        com.iemr.tbmja.support.Num.l(all.get("total")));
             });
         }
         return respond(req, () -> coverage.list(filters(req), param(req, "level"), param(req, "status"),

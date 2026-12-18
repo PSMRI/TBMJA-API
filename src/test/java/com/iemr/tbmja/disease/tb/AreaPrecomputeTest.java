@@ -206,7 +206,7 @@ class AreaPrecomputeTest {
         onlyFrom.to = "";
         assertTrue(t.breakdownAggSql(onlyFrom, new HashMap<>()).contains("((a.sym_next IS NOT NULL)) OR"));
         String all = t.breakdownAggSql(new Filters(), new HashMap<>());
-        assertTrue(all.contains("a.f_month month") && all.contains("WHEN a.f_month IS NULL THEN 'O'") && all.contains("(a.f_sym = 1)"));
+        assertTrue(all.contains("a.f_month month") && all.contains("WHEN a.f_age_band <= 2 THEN 'Y'") && !all.contains("WHEN a.f_month IS NULL THEN 'O'") && all.contains("(a.f_sym = 1)"));
         String reg = t.breakdownAggSql(byRegistration(), new HashMap<>());
         assertTrue(reg.contains("a.r_month month, a.sex sex, a.r_age age"));
         assertTrue(reg.contains("WHERE a.first = 1 AND a.reg_day >= :from"));

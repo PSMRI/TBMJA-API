@@ -113,12 +113,12 @@ final class ReportingEtlSql {
      * 1 1-5, 2 6-15, 3 16-30, 4 31-60, 5 over 60, 9 no birth date. The analysis' 0-15 is bands 0 to 2.
      */
     /**
-     * tbmja_agg_analysis's rows: people with a live screening row per registration day, sex, age band (at their
-     * first live visit) and flags. With {@code campDays} each person once per camp day (ReportingProfileSql.campEvents).
+     * tbmja_agg_analysis's rows: people with a live screening row per registration day, sex, age band (on their
+     * registration date, as every dashboard age) and flags. With {@code campDays} each person once per camp day (ReportingProfileSql.campEvents).
      */
     static String analysisSelect(String R, boolean campDays) {
         return "SELECT g.state_id, g.district_id, g.tu_id, g.facility_id, g.village_id, g.vanset_id, g.day, g.sex,\n"
-                + "       " + ageBand("m.dob", "COALESCE(sc.fv, m.created_date, CURDATE())") + " age_band,\n"
+                + "       " + ageBand("m.dob", "COALESCE(m.created_date, CURDATE())") + " age_band,\n"
                 + "       g.pos, IFNULL(b.a_tn, 0) a_tn, IFNULL(b.a_cxr, 0) a_cxr, sc.sp sym_p, sc.sn sym_n,\n"
                 + (campDays ? "       ce.camp_van, ce.camp_day, ce.camp_prev, COALESCE(ce.camp_first, 1) camp_first,\n" : "")
                 + "       COUNT(*) people\n"
@@ -520,9 +520,9 @@ final class ReportingEtlSql {
                 + "   day, prev_day, first, age_band, sym_next, cxr_next, tn_next, f_age_band, f_sym, f_cxr, f_tn,\n"
                 + "   xpres, sympt_next, f_sympt, people)\n"
                 + "SELECT g.state_id, g.district_id, g.tu_id, g.facility_id, g.village_id, g.vanset_id, g.sex, g.sex = 'F' AND IFNULL(b.pregnant, 0) = 1,\n"
-                + "       g.cxr, g.tested, e.day, e.prev_day, e.first, " + ageBand("m.dob", "COALESCE(e.ts, CURDATE())") + ",\n"
+                + "       g.cxr, g.tested, e.day, e.prev_day, e.first, " + ageBand("m.dob", "COALESCE(m.created_date, CURDATE())") + ",\n"
                 + "       e.sym_next, e.cxr_next, e.tn_next,\n"
-                + "       CASE WHEN e.first = 1 THEN " + ageBand("m.dob", "COALESCE(e.f_ts, CURDATE())") + " ELSE 0 END,\n"
+                + "       CASE WHEN e.first = 1 THEN " + ageBand("m.dob", "COALESCE(m.created_date, CURDATE())") + " ELSE 0 END,\n"
                 + "       CASE WHEN e.first = 1 THEN e.f_sym ELSE 0 END, CASE WHEN e.first = 1 THEN e.f_cxr ELSE 0 END,\n"
                 + "       CASE WHEN e.first = 1 THEN e.f_tn ELSE 0 END,\n"
                 + "       g.xpres, e.sympt_next, CASE WHEN e.first = 1 THEN e.f_sympt ELSE 0 END, COUNT(*)\n"
@@ -545,7 +545,7 @@ final class ReportingEtlSql {
         s.add(new Step("tbmja_agg_unscreened", "INSERT INTO " + R + ".tbmja_agg_unscreened_new\n"
                 + "  (state_id, district_id, tu_id, facility_id, village_id, vanset_id, sex, preg, child15, reg, day, prev_day, first, people)\n"
                 + "SELECT g.state_id, g.district_id, g.tu_id, g.facility_id, g.village_id, g.vanset_id, g.sex, g.sex = 'F' AND IFNULL(b.pregnant, 0) = 1,\n"
-                + "       m.dob IS NOT NULL AND TIMESTAMPDIFF(YEAR, m.dob, CURDATE()) <= 15, e.reg, e.day, e.prev_day, e.first, COUNT(*)\n"
+                + "       m.dob IS NOT NULL AND TIMESTAMPDIFF(YEAR, m.dob, COALESCE(m.created_date, CURDATE())) <= 15, e.reg, e.day, e.prev_day, e.first, COUNT(*)\n"
                 + "FROM (\n"
                 + "  SELECT ben_reg_id, 1 reg, CAST(NULL AS DATE) day, CAST(NULL AS DATE) prev_day, 1 first\n"
                 + "  FROM " + R + ".tbmja_stg_ben_agg\n"

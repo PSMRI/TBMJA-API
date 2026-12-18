@@ -94,4 +94,66 @@ class ListPagingTest {
         assertEquals("page-too-deep", deep.getMessage());
         assertFalse(deep.status != 400);
     }
+
+    private static List<Map<String, Object>> idRows(int n) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (int i = 1; i <= n; i++) rows.add(Map.of("id", i));
+        return rows;
+    }
+
+    @Test
+    void theMopUpVillagesArePagedAndTheCountStaysOfEveryVillage() {
+        Map<String, Object> summary = Map.of("mopUp", 120L);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("summary", summary);
+        body.put("camps", List.of());
+        body.put("mopUpVillages", idRows(120));
+
+        Map<String, Object> first = Pager.of(null, null).page(body, "mopUpVillages", "mopUpPaging");
+        assertEquals(50, ((List<?>) first.get("mopUpVillages")).size(), "default: the first 50");
+        assertEquals(120L, ((Map<?, ?>) first.get("mopUpPaging")).get("total"));
+        assertEquals(true, ((Map<?, ?>) first.get("mopUpPaging")).get("hasMore"));
+        assertEquals(summary, first.get("summary"), "summary.mopUp counts every village");
+
+        Map<String, Object> last = Pager.of("3", "50").page(body, "mopUpVillages", "mopUpPaging");
+        assertEquals(20, ((List<?>) last.get("mopUpVillages")).size());
+        assertEquals(101, ((Map<?, ?>) ((List<?>) last.get("mopUpVillages")).get(0)).get("id"));
+        assertEquals(120, ((List<?>) body.get("mopUpVillages")).size(), "the body itself is not changed");
+    }
+
+    @Test
+    void aMissingListIsLeftAsItIs() {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("mopUpVillages", null);
+        Map<String, Object> out = Pager.of(null, null).page(body, "mopUpVillages", "mopUpPaging");
+        assertTrue(out.containsKey("mopUpVillages"));
+        assertEquals(null, out.get("mopUpVillages"));
+        assertFalse(out.containsKey("mopUpPaging"), "no paging block when the list is unknown");
+        assertEquals(null, Pager.of(null, null).page(null, "rows", "paging"));
+    }
+
+    @Test
+    void theFollowUpPagesDistrictsAndTeamsSeparately() {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("lists", List.of(Map.of("key", "noSputum", "count", 999L)));
+        body.put("byDistrict", idRows(30));
+        body.put("teamBacklog", idRows(130));
+
+        Map<String, Object> out = DiseaseDashboardController.pagedFollowUp(body, Pager.of(null, null), Pager.of("2", "100"));
+        assertEquals(30, ((List<?>) out.get("byDistrict")).size(), "fewer than 50 districts: all of them");
+        assertEquals(30L, ((Map<?, ?>) out.get("byDistrictPaging")).get("total"));
+        assertEquals(false, ((Map<?, ?>) out.get("byDistrictPaging")).get("hasMore"));
+        assertEquals(30, ((List<?>) out.get("teamBacklog")).size(), "page 2 of 100: teams 101-130");
+        assertEquals(101, ((Map<?, ?>) ((List<?>) out.get("teamBacklog")).get(0)).get("id"));
+        assertEquals(130L, ((Map<?, ?>) out.get("teamBacklogPaging")).get("total"));
+        assertEquals(body.get("lists"), out.get("lists"), "the list counts are not paged");
+
+        Map<String, Object> unknown = new LinkedHashMap<>();
+        unknown.put("lists", List.of());
+        unknown.put("byDistrict", null);
+        unknown.put("teamBacklog", null);
+        Map<String, Object> none = DiseaseDashboardController.pagedFollowUp(unknown, Pager.of(null, null), Pager.of(null, null));
+        assertFalse(none.containsKey("byDistrictPaging"));
+        assertFalse(none.containsKey("teamBacklogPaging"));
+    }
 }

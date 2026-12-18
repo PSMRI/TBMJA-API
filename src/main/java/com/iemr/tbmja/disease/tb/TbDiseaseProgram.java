@@ -144,7 +144,7 @@ public class TbDiseaseProgram extends AbstractDiseaseProgram {
      */
     @Override
     protected void addDiseaseColumns(Map<String, Object> raw, Map<String, Object> row) {
-        row.put("age", ageYears(raw.get("DOB")));
+        row.put("age", ageYears(raw.get("DOB"), raw.get("RegDate")));
         row.put("sex", orDash(raw.get("Gender")));
         row.put("village", orDash(raw.get("village")));
         row.put("villageId", raw.get("villageId"));
@@ -153,14 +153,20 @@ public class TbDiseaseProgram extends AbstractDiseaseProgram {
         row.put("tn", orDash(raw.get("tn")));
     }
 
-    private static Integer ageYears(Object dob) {
+    /** Age in whole years on the registration date (as every dashboard age); on today when it is missing. */
+    static Integer ageYears(Object dob, Object regDate) {
         if (dob == null) return null;
         try {
-            String s = String.valueOf(dob);
-            java.time.LocalDate d = java.time.LocalDate.parse(s.length() >= 10 ? s.substring(0, 10) : s);
-            return java.time.Period.between(d, java.time.LocalDate.now(com.iemr.tbmja.support.Fmt.IST)).getYears();
+            java.time.LocalDate d = day(dob);
+            java.time.LocalDate on = regDate == null ? null : day(regDate);
+            return java.time.Period.between(d, on != null ? on : java.time.LocalDate.now(com.iemr.tbmja.support.Fmt.IST)).getYears();
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    private static java.time.LocalDate day(Object v) {
+        String s = String.valueOf(v);
+        return java.time.LocalDate.parse(s.length() >= 10 ? s.substring(0, 10) : s);
     }
 }
