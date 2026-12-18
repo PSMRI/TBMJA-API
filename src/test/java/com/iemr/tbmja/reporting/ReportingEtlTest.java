@@ -201,7 +201,8 @@ class ReportingEtlTest {
         j.clock = at("2026-12-18T04:00:00+05:30");
         j.run("retry");
         assertFalse(jdbc.ran("tbmja_etl_run_log (trigger_type"));
-        assertEquals(1, jdbc.matching("finished_at > NOW() - INTERVAL 121 MINUTE").size(), "a success since 2 AM, not in the last day");
+        assertEquals(1, jdbc.matching("finished_at >= NOW(3) - INTERVAL 7200000000 MICROSECOND").size(),
+                "a success since 2 AM exactly (inclusive), not in the last day");
         assertTrue(jdbc.matching("INTERVAL " + ReportingEtlJob.CATCH_UP_HOURS + " HOUR").isEmpty());
     }
 
@@ -218,18 +219,31 @@ class ReportingEtlTest {
     }
 
     @Test
-    void minutesSinceNightlyCountFromTheLatestTwoAmIndiaTime() {
+    void millisSinceNightlyCountExactlyFromTheLatestTwoAmIndiaTime() {
         ReportingEtlJob j = job();
         j.clock = at("2026-12-18T03:00:00+05:30");
-        assertEquals(61, j.minutesSinceNightly());
-        j.clock = at("2026-12-18T07:30:00+05:30");
-        assertEquals(331, j.minutesSinceNightly());
+        assertEquals(3_600_000, j.millisSinceNightly());
+        j.clock = at("2026-12-18T07:30:15.250+05:30");
+        assertEquals(19_815_250, j.millisSinceNightly());
         j.clock = at("2026-12-18T02:00:00+05:30");
-        assertEquals(1, j.minutesSinceNightly(), "a run finishing at 2 AM itself counts");
+        assertEquals(0, j.millisSinceNightly(), "at 2 AM itself");
         j.clock = at("2026-12-18T01:00:00+05:30");
-        assertEquals(23 * 60 + 1, j.minutesSinceNightly(), "before 2 AM: the previous day's 2 AM");
+        assertEquals(23 * 3_600_000L, j.millisSinceNightly(), "before 2 AM: the previous day's 2 AM");
         j.clock = at("2026-12-17T21:30:00Z"); // 03:00 India time, read from a UTC clock
-        assertEquals(61, j.minutesSinceNightly());
+        assertEquals(3_600_000, j.millisSinceNightly());
+    }
+
+    @Test
+    void theRetryCutoffIsTwoAmExactly() {
+        // the retry at 03:00 asks for finished_at >= NOW(3) - 3600000000 µs, i.e. >= 02:00:00.000
+        ReportingEtlJob j = job();
+        j.clock = at("2026-12-18T03:00:00+05:30");
+        java.time.Instant now = java.time.Instant.parse("2026-12-17T21:30:00Z");
+        java.time.Instant cutoff = now.minusMillis(j.millisSinceNightly());
+        java.time.Instant twoAm = java.time.Instant.parse("2026-12-17T20:30:00Z");
+        assertEquals(twoAm, cutoff);
+        assertTrue(twoAm.minusSeconds(30).isBefore(cutoff), "a success at 01:59:30 does not count");
+        assertTrue(twoAm.compareTo(cutoff) >= 0, "a success at 02:00:00 counts");
     }
 
     private static java.time.Clock at(String instant) {

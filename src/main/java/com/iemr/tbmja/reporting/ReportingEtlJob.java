@@ -179,14 +179,15 @@ public class ReportingEtlJob {
     java.time.Clock clock = java.time.Clock.system(java.time.ZoneId.of(ZONE));
 
     /**
-     * Minutes since the latest 2 AM ({@link #NIGHTLY_HOUR}, India time), plus one so a run finishing at 2 AM itself
-     * counts. Measured back from NOW() in SQL, so the database's own time zone does not matter.
+     * Milliseconds since the latest 2 AM ({@link #NIGHTLY_HOUR}, India time), exact: the retry counts a success
+     * finished at 2 AM or later ({@code >=}), never one at 01:59:30. Measured back from NOW(3) in SQL, so the
+     * database's own time zone does not matter.
      */
-    long minutesSinceNightly() {
+    long millisSinceNightly() {
         java.time.ZonedDateTime now = java.time.ZonedDateTime.now(clock).withZoneSameInstant(java.time.ZoneId.of(ZONE));
         java.time.ZonedDateTime nightly = now.toLocalDate().atTime(NIGHTLY_HOUR, 0).atZone(now.getZone());
         if (now.isBefore(nightly)) nightly = nightly.minusDays(1);
-        return java.time.Duration.between(nightly, now).toMinutes() + 1;
+        return java.time.Duration.between(nightly, now).toMillis();
     }
 
     /** Null to go ahead; else why this run is not needed. */
@@ -194,7 +195,7 @@ public class ReportingEtlJob {
         // retry: the 2 AM build has not succeeded yet (failed, cut off or never started), whatever ran the day before
         if ("retry".equals(trigger)) {
             Long n = scalar(c, "SELECT COUNT(*) FROM " + R + ".tbmja_etl_run_log WHERE status = 'SUCCESS'"
-                    + " AND finished_at > NOW() - INTERVAL " + minutesSinceNightly() + " MINUTE");
+                    + " AND finished_at >= NOW(3) - INTERVAL " + millisSinceNightly() * 1000 + " MICROSECOND");
             return n != null && n > 0 ? "a run succeeded since the 2 AM run" : null;
         }
         // startup: catch up a missed night, not rebuild data that is fresh
