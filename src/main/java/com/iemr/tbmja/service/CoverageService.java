@@ -199,10 +199,22 @@ public class CoverageService {
 
     /**
      * [total, active, fromReporting] for one level: master rows in the programme's geography and the
-     * drill-down, and those among the active ids. Read from the live master tables (the programme's TUs
-     * are looked up by key); fromReporting is therefore always 0.
+     * drill-down, and those among the active ids. With db_reporting on, read from tbmja_dim_geo_level
+     * joined to the period's camps in tbmja_agg_camp_day (no master joins, fromReporting 1); otherwise
+     * from the master tables and {@code activeIds} (fromReporting 0).
      */
     private List<Long> countLevel(int depth, Filters F, Set<Integer> activeIds) {
+        Map<String, Object> fast = reporting.attempt("coverage.agg." + LEVELS.get(depth).key, () -> {
+            Filters key = F.copy();
+            key.campWindows = null;
+            key.campStatus = "";
+            Map<String, Object> p = GeoService.filterParams(key);
+            String sql = aggCountSql(depth, key, p, reporting.table("tbmja_dim_geo_level"), camps.aggFromWhere(key, p));
+            List<Map<String, Object>> rows = db.iemr(sql, p);
+            return rows.isEmpty() ? Map.<String, Object>of() : rows.get(0);
+        });
+        if (fast != null) return List.of(Num.l(fast.get("tot")), Num.l(fast.get("act")), 1L);
+
         Map<String, Object> params = new LinkedHashMap<>();
         String sql = countSql(depth, F, program, activeIds, params, db.iemrDb());
         Map<String, Object> row = NativeQueryRepository.checked("coverage." + LEVELS.get(depth).key, () -> {
@@ -210,6 +222,32 @@ public class CoverageService {
             return rows.isEmpty() ? Map.<String, Object>of() : rows.get(0);
         });
         return List.of(Num.l(row.get("tot")), Num.l(row.get("act")), 0L);
+    }
+
+    /** tbmja_dim_geo_level / tbmja_agg_camp_day id columns, by level (0 state .. 4 village). */
+    private static final String[] GEO_COLS = {"state_id", "district_id", "tu_id", "facility_id", "village_id"};
+
+    /**
+     * {@link #countSql} on db_reporting: tbmja_dim_geo_level holds the rows of "level JOIN parents WHERE all
+     * live AND programme scope" per level, so the total needs no join; active = those with a camp row of
+     * {@code campFromWhere} (CampService.aggFromWhere: area, user states, team and dates).
+     */
+    static String aggCountSql(int depth, Filters F, Map<String, Object> params, String geoTable, String campFromWhere) {
+        String[] picks = {F.state, F.district, F.tu, F.facility, F.village};
+        List<String> where = new ArrayList<>();
+        where.add("g.level = " + depth);
+        for (int i = 0; i <= depth; i++) {
+            if (picks[i].isEmpty()) continue;
+            Long id = Num.posId(picks[i]);
+            if (id == null) return "SELECT 0 tot, 0 act";
+            params.put("pk" + i, id);
+            where.add("g." + GEO_COLS[i] + " = :pk" + i);
+        }
+        String col = GEO_COLS[depth];
+        return "SELECT COUNT(*) tot, COUNT(a." + col + ") act\n"
+                + "FROM " + geoTable + " g\n"
+                + "LEFT JOIN (SELECT DISTINCT c." + col + "\n" + campFromWhere + "\n) a ON a." + col + " = g." + col + "\n"
+                + "WHERE " + String.join("\n  AND ", where);
     }
 
 
