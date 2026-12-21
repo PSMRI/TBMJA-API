@@ -24,8 +24,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Rebuilds db_reporting from db_iemr / db_identity: every night at 2 AM India time ({@link #CRON}, {@link #ZONE}),
- * retried hourly from 3 to 7 AM ({@link #RETRY_CRON}) and once at startup when no run succeeded in the last
- * {@link #CATCH_UP_HOURS} hours (a missed or failed night is caught up). Runs left RUNNING by a stopped app are
+ * retried hourly from 3 to 7 AM ({@link #RETRY_CRON}) while no run has succeeded since that 2 AM, and once at startup
+ * when no run succeeded in the last {@link #CATCH_UP_HOURS} hours (a missed or failed night is caught up). Runs left RUNNING by a stopped app are
  * marked FAILED by the next run.
  * The nightly run first re-reads the programme geography file ({@link com.iemr.tbmja.service.ProgramGeography#reload()}),
  * so the build and the dashboard both use the current file.
@@ -42,10 +42,12 @@ public class ReportingEtlJob {
 
     /** When the nightly run starts (Spring cron: second minute hour day month weekday): 2 AM every day. */
     static final String CRON = "0 0 2 * * *";
+    /** The hour of {@link #CRON}: a retry goes ahead when no run succeeded since then. */
+    static final int NIGHTLY_HOUR = 2;
     static final String ZONE = "Asia/Kolkata";
-    /** Retries after the nightly run, every hour from 3 to 7 AM: each runs only when no run succeeded in {@link #CATCH_UP_HOURS}. */
+    /** Retries after the nightly run, every hour from 3 to 7 AM: each runs only when no run succeeded since 2 AM that day. */
     static final String RETRY_CRON = "0 0 3-7 * * *";
-    /** A startup or retry run goes ahead when the last successful run finished longer ago than this (a missed night). */
+    /** A startup run goes ahead when the last successful run finished longer ago than this (a missed night). */
     static final int CATCH_UP_HOURS = 24;
 
     private final DataSource dataSource;
@@ -173,10 +175,31 @@ public class ReportingEtlJob {
         }
     }
 
+    /** The clock the retry measures "since 2 AM" with; tests set a fixed one. */
+    java.time.Clock clock = java.time.Clock.system(java.time.ZoneId.of(ZONE));
+
+    /**
+     * Milliseconds since the latest 2 AM ({@link #NIGHTLY_HOUR}, India time), exact: the retry counts a success
+     * finished at 2 AM or later ({@code >=}), never one at 01:59:30. Measured back from NOW(3) in SQL, so the
+     * database's own time zone does not matter.
+     */
+    long millisSinceNightly() {
+        java.time.ZonedDateTime now = java.time.ZonedDateTime.now(clock).withZoneSameInstant(java.time.ZoneId.of(ZONE));
+        java.time.ZonedDateTime nightly = now.toLocalDate().atTime(NIGHTLY_HOUR, 0).atZone(now.getZone());
+        if (now.isBefore(nightly)) nightly = nightly.minusDays(1);
+        return java.time.Duration.between(nightly, now).toMillis();
+    }
+
     /** Null to go ahead; else why this run is not needed. */
     private String skipReason(Connection c, String R, String trigger) throws SQLException {
-        // startup and retry: catch up a missed night, not rebuild data that is fresh
-        if ("startup".equals(trigger) || "retry".equals(trigger)) {
+        // retry: the 2 AM build has not succeeded yet (failed, cut off or never started), whatever ran the day before
+        if ("retry".equals(trigger)) {
+            Long n = scalar(c, "SELECT COUNT(*) FROM " + R + ".tbmja_etl_run_log WHERE status = 'SUCCESS'"
+                    + " AND finished_at >= NOW(3) - INTERVAL " + millisSinceNightly() * 1000 + " MICROSECOND");
+            return n != null && n > 0 ? "a run succeeded since the 2 AM run" : null;
+        }
+        // startup: catch up a missed night, not rebuild data that is fresh
+        if ("startup".equals(trigger)) {
             Long n = scalar(c, "SELECT COUNT(*) FROM " + R + ".tbmja_etl_run_log WHERE status = 'SUCCESS'"
                     + " AND finished_at > NOW() - INTERVAL " + CATCH_UP_HOURS + " HOUR");
             return n != null && n > 0 ? "a run succeeded in the last " + CATCH_UP_HOURS + " hours" : null;
