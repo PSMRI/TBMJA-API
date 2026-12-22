@@ -71,7 +71,8 @@ public class CaseEvidenceRepo {
 				 WHERE d.ben_reg_id IS NOT NULL AND (d.deleted IS NULL OR d.deleted = 0)
 				UNION
 				SELECT rm.BenRegId FROM tb_diagnostic_order o
-				  JOIN db_identity.m_beneficiaryregidmapping rm ON rm.BeneficiaryID = o.beneficiary_id
+				  JOIN db_identity.m_beneficiaryregidmapping rm
+				    ON rm.BeneficiaryID = o.beneficiary_id AND (rm.Deleted IS NULL OR rm.Deleted = 0)
 				 WHERE (o.deleted IS NULL OR o.deleted = 0) AND o.order_type IN ('XRAY_CHEST', 'MTB', 'MTB_PLUS')
 				""", Map.of(), Long.class);
 	}
@@ -87,6 +88,7 @@ public class CaseEvidenceRepo {
 				  FROM t_sync_change_log l
 				  LEFT JOIN db_identity.m_beneficiaryregidmapping rm
 				         ON l.ben_reg_id IS NULL AND rm.BeneficiaryID = l.beneficiary_id
+				        AND (rm.Deleted IS NULL OR rm.Deleted = 0)
 				 WHERE l.changed_at >= :since AND l.changed_at < :until
 				   AND l.entity IN ('tb_screening', 'diagnostics', 'diagnostic_order')
 				   AND COALESCE(l.ben_reg_id, rm.BenRegId) IS NOT NULL
@@ -95,23 +97,35 @@ public class CaseEvidenceRepo {
 
 	/**
 	 * Beneficiaries with a Stop TB screening or app test whose date of birth is in [{@code from}, {@code to}).
-	 * The details row may be linked by its own ID or, for a van-registered beneficiary, by VanSerialNo + VanID;
-	 * both are matched. An extra beneficiary found here is harmless: the job re-reads the date of birth with
-	 * findIdentities before deciding.
+	 * The details row is matched as in findIdentities: by VanSerialNo + VanID (synced from a van), or by its own
+	 * ID only when the same user created it and the mapping and there is no van match. An extra beneficiary found
+	 * here is harmless: the job re-reads the date of birth with findIdentities before deciding.
 	 */
 	public List<Long> findBornBetween(LocalDate from, LocalDate to) {
 		return jdbc.queryForList("""
-				SELECT DISTINCT m.BenRegId
-				  FROM db_identity.i_beneficiarydetails bd
-				  JOIN db_identity.i_beneficiarymapping m
-				    ON (m.BenDetailsId = bd.BeneficiaryDetailsId
-				        OR (m.BenDetailsId = bd.VanSerialNo AND m.VanID = bd.VanID))
-				   AND (m.Deleted IS NULL OR m.Deleted = 0)
-				 WHERE bd.DOB >= :from AND bd.DOB < :to
-				   AND (EXISTS (SELECT 1 FROM tb_screening s WHERE s.ben_reg_id = m.BenRegId
-				                   AND (s.deleted IS NULL OR s.deleted = 0))
-				        OR EXISTS (SELECT 1 FROM tb_stoptb_diagnostics d WHERE d.ben_reg_id = m.BenRegId
-				                   AND (d.deleted IS NULL OR d.deleted = 0)))
+				SELECT p.BenRegId FROM (
+				    -- 1. Details synced from a van: matched by VanSerialNo + VanID
+				    SELECT m.BenRegId
+				      FROM db_identity.i_beneficiarydetails bd
+				      JOIN db_identity.i_beneficiarymapping m
+				        ON m.BenDetailsId = bd.VanSerialNo AND m.VanID = bd.VanID
+				       AND (m.Deleted IS NULL OR m.Deleted = 0)
+				     WHERE bd.DOB >= :from AND bd.DOB < :to
+				    UNION
+				    -- 2. Details created on the server: matched by their own ID, same creator, no van match
+				    SELECT m.BenRegId
+				      FROM db_identity.i_beneficiarydetails bd
+				      JOIN db_identity.i_beneficiarymapping m
+				        ON m.BenDetailsId = bd.BeneficiaryDetailsId AND m.CreatedBy = bd.CreatedBy
+				       AND (m.Deleted IS NULL OR m.Deleted = 0)
+				     WHERE bd.DOB >= :from AND bd.DOB < :to
+				       AND NOT EXISTS (SELECT 1 FROM db_identity.i_beneficiarydetails x
+				                        WHERE x.VanSerialNo = m.BenDetailsId AND x.VanID = m.VanID)
+				  ) p
+				 WHERE EXISTS (SELECT 1 FROM tb_screening s WHERE s.ben_reg_id = p.BenRegId
+				                  AND (s.deleted IS NULL OR s.deleted = 0))
+				    OR EXISTS (SELECT 1 FROM tb_stoptb_diagnostics d WHERE d.ben_reg_id = p.BenRegId
+				                  AND (d.deleted IS NULL OR d.deleted = 0))
 				""", Map.of("from", from, "to", to), Long.class);
 	}
 
@@ -178,7 +192,8 @@ public class CaseEvidenceRepo {
 
 	/**
 	 * AMRIT ID and date of birth; the newest beneficiary mapping first when there are several. The details
-	 * row is found by VanSerialNo + VanID first (van-registered beneficiaries), else by its own ID.
+	 * row is found by VanSerialNo + VanID first (van-registered beneficiaries), else by its own ID, but only
+	 * when the same user created it and the mapping: the same number is often another person's row.
 	 */
 	public List<IdentityRecord> findIdentities(Collection<Long> benRegIDs) {
 		return jdbc.query("""
@@ -188,9 +203,10 @@ public class CaseEvidenceRepo {
 				         ON m.BenRegId = rm.BenRegId AND (m.Deleted IS NULL OR m.Deleted = 0)
 				  LEFT JOIN db_identity.i_beneficiarydetails bd
 				         ON bd.BeneficiaryDetailsId = COALESCE(
-				              (SELECT x.BeneficiaryDetailsId FROM db_identity.i_beneficiarydetails x
-				                WHERE x.VanSerialNo = m.BenDetailsId AND x.VanID = m.VanID LIMIT 1),
-				              m.BenDetailsId)
+				              (SELECT MAX(x.BeneficiaryDetailsId) FROM db_identity.i_beneficiarydetails x
+				                WHERE x.VanSerialNo = m.BenDetailsId AND x.VanID = m.VanID),
+				              (SELECT y.BeneficiaryDetailsId FROM db_identity.i_beneficiarydetails y
+				                WHERE y.BeneficiaryDetailsId = m.BenDetailsId AND y.CreatedBy = m.CreatedBy))
 				 WHERE rm.BenRegId IN (:ids)
 				 ORDER BY rm.BenRegId, m.BenMapId DESC
 				""", Map.of("ids", benRegIDs), (rs, i) -> {
