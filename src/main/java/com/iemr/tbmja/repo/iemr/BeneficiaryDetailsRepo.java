@@ -100,19 +100,22 @@ public class BeneficiaryDetailsRepo {
 				                           WHERE m2.BenRegId = rm.BenRegId AND m2.Deleted = false)
 				  LEFT JOIN db_identity.i_beneficiarydetails d
 				         ON d.BeneficiaryDetailsId = COALESCE(
-				              (SELECT x.BeneficiaryDetailsId FROM db_identity.i_beneficiarydetails x
-				                WHERE x.VanSerialNo = m.BenDetailsId AND x.VanID = m.VanID LIMIT 1),
-				              m.BenDetailsId)
+				              (SELECT MAX(x.BeneficiaryDetailsId) FROM db_identity.i_beneficiarydetails x
+				                WHERE x.VanSerialNo = m.BenDetailsId AND x.VanID = m.VanID),
+				              (SELECT y.BeneficiaryDetailsId FROM db_identity.i_beneficiarydetails y
+				                WHERE y.BeneficiaryDetailsId = m.BenDetailsId AND y.CreatedBy = m.CreatedBy))
 				  LEFT JOIN db_identity.i_beneficiaryaddress a
 				         ON a.BenAddressID = COALESCE(
-				              (SELECT x.BenAddressID FROM db_identity.i_beneficiaryaddress x
-				                WHERE x.VanSerialNo = m.BenAddressId AND x.VanID = m.VanID LIMIT 1),
-				              m.BenAddressId)
+				              (SELECT MAX(x.BenAddressID) FROM db_identity.i_beneficiaryaddress x
+				                WHERE x.VanSerialNo = m.BenAddressId AND x.VanID = m.VanID),
+				              (SELECT y.BenAddressID FROM db_identity.i_beneficiaryaddress y
+				                WHERE y.BenAddressID = m.BenAddressId AND y.CreatedBy = m.CreatedBy))
 				  LEFT JOIN db_identity.i_beneficiarycontacts ct
 				         ON ct.BenContactsID = COALESCE(
-				              (SELECT x.BenContactsID FROM db_identity.i_beneficiarycontacts x
-				                WHERE x.VanSerialNo = m.BenContactsId AND x.VanID = m.VanID LIMIT 1),
-				              m.BenContactsId)
+				              (SELECT MAX(x.BenContactsID) FROM db_identity.i_beneficiarycontacts x
+				                WHERE x.VanSerialNo = m.BenContactsId AND x.VanID = m.VanID),
+				              (SELECT y.BenContactsID FROM db_identity.i_beneficiarycontacts y
+				                WHERE y.BenContactsID = m.BenContactsId AND y.CreatedBy = m.CreatedBy))
 				 WHERE rm.BenRegId = :benRegID
 				""", Map.of("benRegID", benRegID), (rs, i) -> {
 			List<String> otherPhones = new ArrayList<>();
