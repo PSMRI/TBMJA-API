@@ -306,8 +306,11 @@ public class CampService {
                 + "ORDER BY lastDay DESC, c.van_id, c.village_id";
     }
 
-    /** FROM / WHERE over tbmja_agg_camp_day with the conditions of {@link #visitsFromWhere}. */
-    private String aggFromWhere(Filters F, Map<String, Object> params) {
+    /**
+     * FROM / WHERE over tbmja_agg_camp_day with the conditions of {@link #visitsFromWhere}. Also used by
+     * CoverageService for the active counts, so a card's active camps are exactly the camps listed here.
+     */
+    String aggFromWhere(Filters F, Map<String, Object> params) {
         List<String> where = new ArrayList<>();
         where.add("1 = 1");
         if (!F.village.isEmpty()) where.add("c.village_id = :village");

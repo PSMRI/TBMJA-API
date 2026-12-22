@@ -189,6 +189,41 @@ class DashboardServicesTest {
         assertNotNull(coverage(Reporting.off()).coverage(f));
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void coverageReadsEveryLevelInOneReportingStatement() {
+        List<String> geoSql = new ArrayList<>();
+        java.util.function.Function<String, List<Map<String, Object>>> any = fake.rows;
+        fake.rows = sql -> {
+            if (!sql.contains("tbmja_dim_geo_level")) return any.apply(sql);
+            geoSql.add(sql);
+            List<Map<String, Object>> rows = new ArrayList<>();
+            // out of order on purpose: each level is placed by lvl
+            for (int lvl : new int[] {4, 0, 2, 1, 3}) {
+                rows.add(new HashMap<>(Map.of("lvl", lvl, "tot", 10L * (lvl + 1), "act", (long) lvl)));
+            }
+            return rows;
+        };
+        Map<String, Object> out = coverage(fake.reporting()).coverage(dated());
+        assertEquals(1, geoSql.size(), "all five levels in one statement");
+        assertEquals(4, geoSql.get(0).split("UNION ALL").length - 1);
+        assertNull(out.get("reportingAsOf"), "the run time is not paired with the counts");
+        List<Map<String, Object>> levels = (List<Map<String, Object>>) out.get("levels");
+        for (int i = 0; i < 5; i++) {
+            assertEquals(10L * (i + 1), ((Number) levels.get(i).get("tot")).longValue());
+            assertEquals((long) i, ((Number) levels.get(i).get("act")).longValue());
+        }
+    }
+
+    @Test
+    void aBadPickCountsZeroInTheOneStatement() {
+        Filters f = new Filters();
+        f.state = "x";
+        String sql = CoverageService.aggCountAllSql(f, new LinkedHashMap<>(), "g_t", "FROM c_t c");
+        assertTrue(sql.contains("SELECT 0 tot, 0 act"));
+        assertTrue(sql.endsWith("ORDER BY lvl"));
+    }
+
     static Stream<Arguments> coverageLists() {
         List<Arguments> out = new ArrayList<>();
         for (String level : List.of("states", "districts", "blocks", "phis", "villages", "teams")) {

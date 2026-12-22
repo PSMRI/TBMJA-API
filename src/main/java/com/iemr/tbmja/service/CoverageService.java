@@ -87,23 +87,20 @@ public class CoverageService {
                 for (Level lv : LEVELS) zero.put(lv.key, List.of(0L, 0L));
                 return zero;
             }
-            String asOf = reporting.asOf();
-            List<java.util.function.Supplier<Object>> jobs = new ArrayList<>();
-            for (int i = 0; i < LEVELS.size(); i++) {
-                int depth = i;
-                Level lv = LEVELS.get(i);
-                Set<Integer> ids = activeIds(active, lv.key);
-                jobs.add(() -> countLevel(depth, F, ids));
+            // db_reporting: every level in one statement, so a nightly swap cannot fall between two levels
+            List<Object> r = reporting.attempt("coverage.agg", () -> countAllReporting(F));
+            if (r == null) {
+                List<java.util.function.Supplier<Object>> jobs = new ArrayList<>();
+                for (int i = 0; i < LEVELS.size(); i++) {
+                    int depth = i;
+                    Level lv = LEVELS.get(i);
+                    Set<Integer> ids = activeIds(active, lv.key);
+                    jobs.add(() -> countLevel(depth, F, ids));
+                }
+                r = Par.all(jobs.toArray(new java.util.function.Supplier[0]));
             }
-            List<Object> r = Par.all(jobs.toArray(new java.util.function.Supplier[0]));
             Map<String, Object> m = new LinkedHashMap<>();
-            boolean allFast = true;
-            for (int i = 0; i < LEVELS.size(); i++) {
-                List<?> c = (List<?>) r.get(i);
-                m.put(LEVELS.get(i).key, List.of(c.get(0), c.get(1)));
-                if (Num.l(c.get(2)) != 1L) allFast = false;
-            }
-            m.put("reportingAsOf", allFast ? asOf : null);
+            for (int i = 0; i < LEVELS.size(); i++) m.put(LEVELS.get(i).key, r.get(i));
             return m;
         });
 
@@ -124,7 +121,9 @@ public class CoverageService {
         body.put("scope", selected(F));
         body.put("period", CampService.period(F));
         body.put("dataAsOf", camps.dataAsOf(F));
-        body.put("reportingAsOf", levels.get("reportingAsOf"));
+        // null, as before the counts were read from db_reporting: the run time is read apart from the counts,
+        // so a nightly swap between the two reads could pair one run's time with the next run's counts
+        body.put("reportingAsOf", null);
         body.put("rule", rule);
         body.put("summary", summary(out, F));
         body.put("levels", out);
@@ -198,9 +197,41 @@ public class CoverageService {
     }
 
     /**
-     * [total, active, fromReporting] for one level: master rows in the programme's geography and the
-     * drill-down, and those among the active ids. Read from the live master tables (the programme's TUs
-     * are looked up by key); fromReporting is therefore always 0.
+     * [total, active] per level (state .. village) from db_reporting: tbmja_dim_geo_level joined to the period's
+     * camps in tbmja_agg_camp_day (no master joins), all levels in ONE statement ({@link #aggCountAllSql}).
+     */
+    private List<Object> countAllReporting(Filters F) {
+        Filters key = F.copy();
+        key.campWindows = null;
+        key.campStatus = "";
+        Map<String, Object> p = GeoService.filterParams(key);
+        String sql = aggCountAllSql(key, p, reporting.table("tbmja_dim_geo_level"), camps.aggFromWhere(key, p));
+        Map<Integer, Map<String, Object>> byLevel = new java.util.HashMap<>();
+        for (Map<String, Object> row : db.iemr(sql, p)) byLevel.put((int) Num.l(row.get("lvl")), row);
+        List<Object> out = new ArrayList<>();
+        for (int i = 0; i < LEVELS.size(); i++) {
+            Map<String, Object> row = byLevel.getOrDefault(i, Map.of());
+            out.add(List.of(Num.l(row.get("tot")), Num.l(row.get("act"))));
+        }
+        return out;
+    }
+
+    /**
+     * Every level's {@link #aggCountSql} in one statement (UNION ALL, column lvl = depth): a statement holds its
+     * tables until it ends, so the nightly RENAME cannot fall between two levels.
+     */
+    static String aggCountAllSql(Filters F, Map<String, Object> params, String geoTable, String campFromWhere) {
+        List<String> parts = new ArrayList<>();
+        for (int depth = 0; depth < GEO_COLS.length; depth++) {
+            parts.add("SELECT " + depth + " lvl, t.tot, t.act FROM (\n"
+                    + aggCountSql(depth, F, params, geoTable, campFromWhere) + "\n) t");
+        }
+        return String.join("\nUNION ALL\n", parts) + "\nORDER BY lvl";
+    }
+
+    /**
+     * [total, active] for one level from the master tables: master rows in the programme's geography and the
+     * drill-down, and those among the active ids (used when db_reporting cannot answer).
      */
     private List<Long> countLevel(int depth, Filters F, Set<Integer> activeIds) {
         Map<String, Object> params = new LinkedHashMap<>();
@@ -209,7 +240,33 @@ public class CoverageService {
             List<Map<String, Object>> rows = db.iemr(sql, params);
             return rows.isEmpty() ? Map.<String, Object>of() : rows.get(0);
         });
-        return List.of(Num.l(row.get("tot")), Num.l(row.get("act")), 0L);
+        return List.of(Num.l(row.get("tot")), Num.l(row.get("act")));
+    }
+
+    /** tbmja_dim_geo_level / tbmja_agg_camp_day id columns, by level (0 state .. 4 village). */
+    private static final String[] GEO_COLS = {"state_id", "district_id", "tu_id", "facility_id", "village_id"};
+
+    /**
+     * {@link #countSql} on db_reporting: tbmja_dim_geo_level holds the rows of "level JOIN parents WHERE all
+     * live AND programme scope" per level, so the total needs no join; active = those with a camp row of
+     * {@code campFromWhere} (CampService.aggFromWhere: area, user states, team and dates).
+     */
+    static String aggCountSql(int depth, Filters F, Map<String, Object> params, String geoTable, String campFromWhere) {
+        String[] picks = {F.state, F.district, F.tu, F.facility, F.village};
+        List<String> where = new ArrayList<>();
+        where.add("g.level = " + depth);
+        for (int i = 0; i <= depth; i++) {
+            if (picks[i].isEmpty()) continue;
+            Long id = Num.posId(picks[i]);
+            if (id == null) return "SELECT 0 tot, 0 act";
+            params.put("pk" + i, id);
+            where.add("g." + GEO_COLS[i] + " = :pk" + i);
+        }
+        String col = GEO_COLS[depth];
+        return "SELECT COUNT(*) tot, COUNT(a." + col + ") act\n"
+                + "FROM " + geoTable + " g\n"
+                + "LEFT JOIN (SELECT DISTINCT c." + col + "\n" + campFromWhere + "\n) a ON a." + col + " = g." + col + "\n"
+                + "WHERE " + String.join("\n  AND ", where);
     }
 
 
