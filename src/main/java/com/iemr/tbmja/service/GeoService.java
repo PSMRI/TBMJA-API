@@ -20,8 +20,9 @@ import java.util.Map;
 
 /**
  * Geography filters, role scope and the SQL fragments that restrict people / facilities / users
- * to a place (geo.js). Filter ids are Nikshay ids; vans / PSM still carry AMRIT ids and are mapped
- * by state / district name.
+ * to a place (geo.js). Filter ids are Nikshay ids: a pick is turned into its Nikshay villages
+ * (m_nikshay_village / _facility / _tu / _district), matched to a person's address village
+ * (i_beneficiaryaddress.PermVillageId) and a camp's village (i_ben_flow_outreach.villageID).
  */
 @Service
 public class GeoService {

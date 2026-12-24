@@ -79,8 +79,9 @@ public class Reporting {
     }
 
     /**
-     * Runs {@code fast} against db_reporting when it is ready. Returns null (caller runs the live query)
-     * when it is not ready or the query fails; a failure is logged as reporting.fallback.
+     * Runs {@code fast} against db_reporting. 503 reporting-not-ready when no run has succeeded yet; a failure is
+     * logged as reporting.failed (with {@code where}) and rethrown, so the API answers 500 / 503. Returns null only
+     * for a hand-built instance ({@link #off}, tests), whose caller then runs its live query.
      */
     public <T> T attempt(String where, Supplier<T> fast) {
         // a hand-built service (Reporting.off()): the caller reads the source tables
