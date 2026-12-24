@@ -418,6 +418,13 @@ class ReportingEtlTest {
         ReportingProfileSql.Derived regid = tables.stream().filter(t -> t.name().equals("tbmja_fact_ben_regid")).findFirst().orElseThrow();
         assertTrue(regid.shape().contains(D + ".m_beneficiaryregidmapping"), regid.shape());
         assertTrue(regid.shape().contains(I + ".tb_diagnostic_document"), regid.shape());
+        assertTrue(regid.shape().contains(I + ".tb_diagnostic_result"), regid.shape());
+        assertTrue(regid.shape().contains(I + ".t_form_response"), regid.shape());
+        // joined to the id list once, not IN (... UNION ...), which MySQL re-runs for every mapping row
+        assertTrue(regid.shape().contains(") ids ON ids.bid = rm.BeneficiaryID"), regid.shape());
+        assertFalse(regid.shape().contains("BeneficiaryID IN ("), regid.shape());
+        assertTrue(regid.fill().get(0).sql().startsWith("INSERT INTO " + R + ".tbmja_fact_ben_regid_new\n" + regid.shape()),
+                regid.fill().get(0).sql());
         assertTrue(ReportingProfileSql.NAMES.contains("tbmja_fact_ben_regid"));
         // each household's first registered member, built from this run's people and households
         ReportingProfileSql.Derived first = tables.stream().filter(t -> t.name().equals("tbmja_fact_household_first")).findFirst().orElseThrow();

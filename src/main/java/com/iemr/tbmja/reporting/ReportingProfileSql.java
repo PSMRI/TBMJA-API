@@ -274,13 +274,16 @@ final class ReportingProfileSql {
                 "ADD KEY ix_hh_id (houseoldId, houseHoldDetailsId)", "ADD KEY ix_hh_village (villageid)"),
                 List.of(new ReportingEtlSql.Step("tbmja_dim_household", "INSERT INTO " + R + ".tbmja_dim_household_new\n" + hh))));
 
-        // withStopTbIds: BenRegId -> AMRIT BeneficiaryID, only for the ids documents, results and forms are keyed by
+        // withStopTbIds: BenRegId -> AMRIT BeneficiaryID, only for the ids documents, results and forms are keyed by.
+        // A JOIN to the id list, not IN (... UNION ...): MySQL runs that IN once per mapping row (DEPENDENT SUBQUERY).
         String regid = "SELECT rm.BenRegId, rm.BeneficiaryID\n"
                 + "FROM " + D + ".m_beneficiaryregidmapping rm\n"
-                + "WHERE rm.BenRegId IS NOT NULL AND rm.BeneficiaryID IN (\n"
-                + "  SELECT t.beneficiary_id FROM " + I + ".tb_diagnostic_document t WHERE t.beneficiary_id IS NOT NULL\n"
+                + "JOIN (\n"
+                + "  SELECT t.beneficiary_id AS bid FROM " + I + ".tb_diagnostic_document t WHERE t.beneficiary_id IS NOT NULL\n"
                 + "  UNION SELECT t.beneficiary_id FROM " + I + ".tb_diagnostic_result t WHERE t.beneficiary_id IS NOT NULL\n"
-                + "  UNION SELECT t.beneficiaryId FROM " + I + ".t_form_response t WHERE t.beneficiaryId IS NOT NULL)";
+                + "  UNION SELECT t.beneficiaryId FROM " + I + ".t_form_response t WHERE t.beneficiaryId IS NOT NULL\n"
+                + ") ids ON ids.bid = rm.BeneficiaryID\n"
+                + "WHERE rm.BenRegId IS NOT NULL";
         out.add(new Derived("tbmja_fact_ben_regid", regid, List.of("ADD KEY ix_regid_reg (BenRegId)"),
                 List.of(new ReportingEtlSql.Step("tbmja_fact_ben_regid", "INSERT INTO " + R + ".tbmja_fact_ben_regid_new\n" + regid))));
 
