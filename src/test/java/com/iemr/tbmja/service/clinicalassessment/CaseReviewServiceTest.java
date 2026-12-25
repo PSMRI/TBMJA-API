@@ -153,6 +153,24 @@ class CaseReviewServiceTest {
 	}
 
 	@Test
+	void lockCaseTakesAFreeOrOwnCase() {
+		when(caseRepo.takeReview(1L, DOCTOR, 1440, "chetan03")).thenReturn(1);
+
+		service.lockCase(DOCTOR, 1L, TODAY);
+
+		verify(caseRepo).takeReview(1L, DOCTOR, 1440, "chetan03");
+	}
+
+	@Test
+	void lockCaseHeldByAnotherDoctorIs409WithNameAndTime() {
+		when(caseRepo.takeReview(1L, DOCTOR, 1440, "chetan03")).thenReturn(0);
+		when(caseListRepo.findCard(1L)).thenReturn(Optional.of(row(CaseStatus.IN_REVIEW, CaseStatus.PENDING_INITIAL, OTHER)));
+
+		ConflictException e = assertThrows(ConflictException.class, () -> service.lockCase(DOCTOR, 1L, TODAY));
+		assertEquals("In review by Dr Kilo Doctor until 27 Nov 2026, 09:00 AM.", e.getMessage());
+	}
+
+	@Test
 	void reviewOfCaseOutsideTheDoctorsCampsIs404() {
 		assertThrows(NotFoundException.class, () -> service.review(DOCTOR, 99L, TODAY));
 		verify(caseRepo, never()).takeReview(anyLong(), anyInt(), anyInt(), anyString());

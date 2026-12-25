@@ -39,15 +39,16 @@ import com.iemr.tbmja.dto.clinicalassessment.AssessmentRequest;
 import com.iemr.tbmja.dto.clinicalassessment.AssessmentDecision;
 
 /**
- * The assessment form rules of PRD 1 ("C. Clinical Assessment Form"). No database
- * access.
+ * What a submitted assessment does to its case (PRD 1, "C. Clinical Assessment Form"). No database access. The form
+ * itself is not checked here: the UI makes the fields required, and the backend saves what it sends.
  * <ul>
- * <li>{@link #validate} lists everything wrong with a submit.</li>
- * <li>{@link #decide} says what the submit does to the case: new status, retests for the camp, remarks.</li>
+ * <li>{@link #decide}: the new status, the retests for the camp and the remarks.</li>
+ * <li>{@link #noXrayRetestReason}: a pregnant woman or a child aged 3 to 13 gets no repeat X-ray (not for an
+ * inadequate CXR, not for Repeat CXR advice).</li>
+ * <li>{@link #remarksTooLong}: the only check, so the saved remark fits in its column.</li>
  * </ul>
- * Decisions taken with the product owner (2026-11-26): an outcome is required even when there is no X-ray, and
- * "Referred to a specialist or higher centre" completes the case even when NAAT or Repeat X-ray is also ticked
- * (those are recorded, no retest is sent).
+ * Decision taken with the product owner (2026-11-26): "Referred to a specialist or higher centre" completes the case
+ * even when NAAT or Repeat X-ray is also ticked (those are recorded, no retest is sent).
  */
 public final class AssessmentRules {
 
@@ -56,17 +57,16 @@ public final class AssessmentRules {
 	/** Remark of an inadequate CXR that completes the case without a repeat X-ray (pregnant woman / child). */
 	public static final String NO_REPEAT_PREGNANT_REMARK = "CXR inadequate, no repeat (pregnancy)";
 	public static final String NO_REPEAT_CHILD_REMARK = "CXR inadequate, no repeat (child aged 3 to 13)";
-	static final String PREGNANT_CXR_CANNOT_BE_ADEQUATE = "This case is of a pregnant woman, so the CXR interpretation "
-			+ "cannot be recorded. Please mark the CXR quality as not adequate.";
-	static final String CHILD_CXR_CANNOT_BE_ADEQUATE = "This case is of a child aged 3 to 13 years, so the CXR "
-			+ "interpretation cannot be recorded. Please mark the CXR quality as not adequate.";
-	static final String XRAY_ORDER_REQUIRED = "xrayExternalOrderID is required when the CXR quality is adequate.";
-	/** X-ray result values written to tb_diagnostic_result for the doctor's outcome (the values the X-ray AI uses). */
-	public static final String XRAY_RESULT_NORMAL = "Normal";
-	public static final String XRAY_RESULT_TB_PRESUMPTIVE = "TB Presumptive";
-	public static final String XRAY_RESULT_ABNORMAL_NOT_TB = "Abnormal but not TB Presumptive";
-	static final int NOTES_MIN = 10;
+	/**
+	 * Remark of an inconclusive assessment whose only advice is Repeat CXR, for a pregnant woman or a child: no
+	 * repeat X-ray may be asked, so the case is completed.
+	 */
+	public static final String REPEAT_CXR_NOT_ALLOWED_PREGNANT_REMARK = "Repeat CXR not advised (pregnancy)";
+	public static final String REPEAT_CXR_NOT_ALLOWED_CHILD_REMARK = "Repeat CXR not advised (child aged 3 to 13)";
+	/** Size of t_clinical_assessment.Remarks. */
 	static final int REMARKS_MAX = 200;
+	public static final String REMARKS_TOO_LONG = "Remarks are too long: together with the remark the system adds, "
+			+ "they must fit in " + REMARKS_MAX + " characters.";
 
 	private AssessmentRules() {
 	}
@@ -91,77 +91,25 @@ public final class AssessmentRules {
 
 
 	/**
-	 * Every rule the submitted form breaks, in plain words; empty when it can be submitted.
-	 *
-	 * @param cxrAvailable       the case has an X-ray result (section 2 of the form is enabled)
-	 * @param noXrayRetest       PREGNANT or CHILD when no repeat X-ray may be asked; null otherwise
-	 * @param earliestAllowed    the latest of the screening, X-ray and NAAT dates; null when unknown
+	 * True when the remark to be saved does not fit in its column ({@value #REMARKS_MAX}). It can only happen when
+	 * the decision puts a fixed remark in front of the doctor's; the UI cannot know about that, so this is the only
+	 * check on a submit's form.
 	 */
-	public static List<String> validate(AssessmentRequest r, boolean cxrAvailable, NoXrayRetestReason noXrayRetest,
-			LocalDate today, LocalDate earliestAllowed) {
-		List<String> errors = new ArrayList<>();
-		Set<AssessmentAdvice> advice = r.getAdvice() == null ? Set.of() : r.getAdvice();
-
-		if (r.getAssessmentDate() == null) {
-			errors.add("Assessment date is required.");
-		} else if (r.getAssessmentDate().isAfter(today)) {
-			errors.add("Assessment date cannot be after today.");
-		} else if (earliestAllowed != null && r.getAssessmentDate().isBefore(earliestAllowed)) {
-			errors.add("Assessment date cannot be before the latest screening or test date (" + earliestAllowed + ").");
-		}
-
-		if (cxrAvailable && r.getCxrQualityAdequate() == null) {
-			errors.add("Please answer whether the quality of the CXR is adequate.");
-		}
-		// A pregnant woman or a child aged 3 to 13: the CXR cannot be marked adequate (no interpretation).
-		if (cxrAvailable && Boolean.TRUE.equals(r.getCxrQualityAdequate()) && noXrayRetest != null) {
-			errors.add(noXrayRetest == NoXrayRetestReason.PREGNANT ? PREGNANT_CXR_CANNOT_BE_ADEQUATE
-					: CHILD_CXR_CANNOT_BE_ADEQUATE);
-			return errors;
-		}
-		if (!cxrAvailable && (Boolean.TRUE.equals(r.getCxrQualityAdequate()) || !blank(r.getCxrInterpretation()))) {
-			errors.add("CXR not available: the CXR quality and interpretation cannot be filled.");
-		}
-		// An adequate CXR: the X-ray order the doctor read, so the reading can be written to its result.
-		if (cxrAvailable && Boolean.TRUE.equals(r.getCxrQualityAdequate()) && blank(r.getXrayExternalOrderID())) {
-			errors.add(XRAY_ORDER_REQUIRED);
-		}
-
-		if (inadequateCxr(r)) {
-			if (!blank(r.getCxrInterpretation()) || !blank(r.getClinicalNotes()) || r.getOutcome() != null
-					|| !advice.isEmpty() || !blank(r.getOtherInvestigationDetails())) {
-				errors.add("When the CXR quality is not adequate, only remarks can be filled.");
-			}
-			int room = REMARKS_MAX - INADEQUATE_CXR_REMARK.length() - 2;
-			if (!blank(r.getRemarks()) && r.getRemarks().trim().length() > room) {
-				errors.add("Remarks can be at most " + room + " characters when the CXR quality is not adequate.");
-			}
-			return errors;
-		}
-
-		if (cxrAvailable && blank(r.getCxrInterpretation())) {
-			errors.add("Clinical interpretation of CXR is required.");
-		}
-		if (blank(r.getClinicalNotes()) || r.getClinicalNotes().trim().length() < NOTES_MIN) {
-			errors.add("Clinical assessment notes are required (at least " + NOTES_MIN + " characters).");
-		}
-		if (r.getOutcome() == null) {
-			errors.add("Assessment outcome is required.");
-		} else if (r.getOutcome() == AssessmentOutcome.INCONCLUSIVE && advice.isEmpty()) {
-			errors.add("Select at least one recommended advice for an inconclusive assessment.");
-		} else if (r.getOutcome() != AssessmentOutcome.INCONCLUSIVE && !advice.isEmpty()) {
-			errors.add("Recommended advice is only for an inconclusive assessment.");
-		}
-		if (advice.contains(AssessmentAdvice.OTHER_INVESTIGATIONS) && blank(r.getOtherInvestigationDetails())) {
-			errors.add("Other investigation details are required.");
-		}
-		if (!advice.contains(AssessmentAdvice.OTHER_INVESTIGATIONS) && !blank(r.getOtherInvestigationDetails())) {
-			errors.add("Other investigation details are only for the advice 'Other investigations'.");
-		}
-		return errors;
+	public static boolean remarksTooLong(AssessmentDecision decision) {
+		return decision.getRemarks() != null && decision.getRemarks().length() > REMARKS_MAX;
 	}
 
-	/** What a valid submit does to the case. */
+	/**
+	 * What a submit does to the case, worked out from the form as sent:
+	 * <ol>
+	 * <li>CXR quality not adequate: a pregnant woman or a child is completed without a repeat X-ray; anyone else
+	 * goes to Re-review and the camp repeats the X-ray.</li>
+	 * <li>Otherwise by outcome: Normal, Suggestive or Not suggestive of TB completes the case.</li>
+	 * <li>Inconclusive: "Refer to higher centre" completes it; else Re-review, with a retest for Repeat CXR and for
+	 * NAAT when ticked. A pregnant woman or a child never gets the Repeat CXR retest; when Repeat CXR was her only
+	 * advice, the case is completed instead.</li>
+	 * </ol>
+	 */
 	public static AssessmentDecision decide(AssessmentRequest r, NoXrayRetestReason noXrayRetest) {
 		// Inadequate CXR of a pregnant woman or a child aged 3 to 13: completed, no outcome, no repeat X-ray.
 		if (inadequateCxr(r) && noXrayRetest != null) {
@@ -182,8 +130,17 @@ public final class AssessmentRules {
 		if (advice.contains(AssessmentAdvice.REFER_HIGHER_CENTRE)) {
 			return new AssessmentDecision(CaseStatus.COMPLETED, List.of(), remarks);
 		}
+		// A pregnant woman or a child aged 3 to 13 gets no repeat X-ray. When Repeat CXR was the only advice,
+		// nothing is left to wait for, so the case is completed.
+		boolean noRepeatXray = noXrayRetest != null;
+		boolean onlyRepeatCxr = advice.size() == 1 && advice.contains(AssessmentAdvice.REPEAT_CXR);
+		if (noRepeatXray && onlyRepeatCxr) {
+			String remark = noXrayRetest == NoXrayRetestReason.PREGNANT ? REPEAT_CXR_NOT_ALLOWED_PREGNANT_REMARK
+					: REPEAT_CXR_NOT_ALLOWED_CHILD_REMARK;
+			return new AssessmentDecision(CaseStatus.COMPLETED, List.of(), withDoctorsRemark(remark, r));
+		}
 		List<RetestTestType> retests = new ArrayList<>();
-		if (advice.contains(AssessmentAdvice.REPEAT_CXR)) {
+		if (advice.contains(AssessmentAdvice.REPEAT_CXR) && !noRepeatXray) {
 			retests.add(RetestTestType.XRAY);
 		}
 		if (advice.contains(AssessmentAdvice.NAAT)) {
@@ -192,32 +149,12 @@ public final class AssessmentRules {
 		return new AssessmentDecision(CaseStatus.PENDING_RE_REVIEW, List.copyOf(retests), remarks);
 	}
 
-	/**
-	 * The X-ray result that records the doctor's outcome: Normal, TB Presumptive or "Abnormal but not TB
-	 * Presumptive". Null for INCONCLUSIVE (or no outcome): the result is left as it is.
-	 */
-	public static String xrayResultFor(AssessmentOutcome outcome) {
-		if (outcome == AssessmentOutcome.NORMAL) {
-			return XRAY_RESULT_NORMAL;
-		}
-		if (outcome == AssessmentOutcome.SUGGESTIVE_OF_TB) {
-			return XRAY_RESULT_TB_PRESUMPTIVE;
-		}
-		if (outcome == AssessmentOutcome.NOT_SUGGESTIVE_OF_TB) {
-			return XRAY_RESULT_ABNORMAL_NOT_TB;
-		}
-		return null;
-	}
-
 	/** The set remark, then the doctor's own remark (if any) after a full stop. */
 	private static String withDoctorsRemark(String remark, AssessmentRequest r) {
 		return blank(r.getRemarks()) ? remark : remark + ". " + r.getRemarks().trim();
 	}
 
-	/**
-	 * The doctor marked the CXR quality as not adequate. Taken as it is even when the case has no X-ray result: the
-	 * form then needs only remarks, and the case gets the "not adequate" decision.
-	 */
+	/** The doctor marked the CXR quality as not adequate (also when the case has no X-ray result). */
 	private static boolean inadequateCxr(AssessmentRequest r) {
 		return Boolean.FALSE.equals(r.getCxrQualityAdequate());
 	}

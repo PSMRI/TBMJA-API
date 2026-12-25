@@ -102,7 +102,7 @@ public interface ClinicalAssessmentCaseRepo extends JpaRepository<ClinicalAssess
 	int expireReviews(@Param("timeoutMinutes") int timeoutMinutes, @Param("by") String by);
 
 	/**
-	 * The Review button: the caller takes the case for review, in one conditional UPDATE so two doctors cannot
+	 * Review, draft save and submit: the caller takes the case for review, in one conditional UPDATE so two doctors cannot
 	 * both win. Allowed when the case is Pending Initial or Pending Re-review, or In review and held by the caller
 	 * (the lock is refreshed), timed out (no activity for {@code timeoutMinutes}), or held by a doctor who is no
 	 * longer an active Clinical Specialist. {@code StatusBeforeReview} keeps the status the case had before its
@@ -124,21 +124,6 @@ public interface ClinicalAssessmentCaseRepo extends JpaRepository<ClinicalAssess
 			""", nativeQuery = true)
 	int takeReview(@Param("caseID") Long caseID, @Param("userID") Integer userID,
 			@Param("timeoutMinutes") int timeoutMinutes, @Param("by") String by);
-
-	/**
-	 * Confirms the caller still holds the review and restarts its time-out (draft save and submit). Matches only
-	 * when the case is In review by the caller and the lock has not timed out. The row stays locked until the
-	 * transaction ends, so nobody can take the case over in the middle of a submit. Returns 1 when held, else 0.
-	 */
-	@Modifying(clearAutomatically = true)
-	@Query(value = """
-			UPDATE t_clinical_assessment_case c
-			   SET c.LockedAt = NOW()
-			 WHERE c.CaseID = :caseID AND c.Deleted = false AND c.Status = 'IN_REVIEW' AND c.LockedBy = :userID
-			   AND c.LockedAt >= NOW() - INTERVAL :timeoutMinutes MINUTE
-			""", nativeQuery = true)
-	int holdReview(@Param("caseID") Long caseID, @Param("userID") Integer userID,
-			@Param("timeoutMinutes") int timeoutMinutes);
 
 	/**
 	 * Ends the caller's review after a submit: the new status and outcome, the Re-review start or completion

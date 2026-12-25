@@ -65,7 +65,7 @@ public class AssessmentView {
 
 	private Boolean cxrQualityAdequate;
 
-	/** the chest X-ray order the doctor read (its result holds the doctor's reading); null when none was sent */
+	/** the chest X-ray order the doctor read, as sent; null when none was sent */
 	private String xrayExternalOrderID;
 
 	private String cxrInterpretation;

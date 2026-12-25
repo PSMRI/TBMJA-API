@@ -58,8 +58,7 @@ public class AssessmentRequest {
 
 	/**
 	 * The external order ID of the chest X-ray order the doctor read (deviceOrders[].externalOrderID of the
-	 * beneficiary API). Required on submit when cxrQualityAdequate is true: the order must be a chest X-ray of this
-	 * visit with a result, and the doctor's outcome is written to that result. Kept as sent in a draft.
+	 * beneficiary API). Optional and not checked: saved on the assessment as sent, in a draft and on submit.
 	 */
 	@Size(max = 100, message = "xrayExternalOrderID can be at most 100 characters.")
 	private String xrayExternalOrderID;
