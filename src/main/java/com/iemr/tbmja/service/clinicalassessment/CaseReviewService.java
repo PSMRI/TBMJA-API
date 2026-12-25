@@ -59,9 +59,10 @@ import com.iemr.tbmja.repo.iemr.RetestRequestRepo;
 /**
  * The case screen: view a case, take it for review (the Review button), and its previous assessments.
  * <p>
- * Review locks the case for the caller. There is no Cancel: the lock ends when the doctor submits, or after
- * {@code clinical-assessment.case.lock.timeout-minutes} with no Review or draft save (then another doctor may take
- * it, and {@link com.iemr.tbmja.job.ReviewExpiryJob} puts it back in its tab).
+ * Review and draft save lock the case for the caller (a submit locks it only while it runs). There is no Cancel:
+ * the lock ends when the doctor submits, or after {@code clinical-assessment.case.lock.timeout-minutes} with no
+ * Review or draft save (then another doctor may take it, and {@link com.iemr.tbmja.job.ReviewExpiryJob} puts it back
+ * in its tab).
  */
 @Service
 public class CaseReviewService {
@@ -111,12 +112,22 @@ public class CaseReviewService {
     @Transactional
     public CaseDetailsResponse review(Integer userID, Long caseID, LocalDate today) {
         caseAccessService.visibleCase(userID, caseID);
+        lockCase(userID, caseID, today);
+        logger.info("Review: caseID={} taken by userID={}", caseID, userID);
+        return view(userID, caseID, today);
+    }
+
+    /**
+     * Locks the case for the caller, used by Review, draft save and submit. No lock (or a timed-out one, or one held
+     * by a doctor who is no longer an active Clinical Specialist): the caller gets it. The caller's own lock: it is
+     * refreshed. Another doctor's lock, or a completed / withdrawn case: 409 and nothing changes. Runs inside the
+     * caller's transaction, so the lock is undone when the caller's save fails.
+     */
+    public void lockCase(Integer userID, Long caseID, LocalDate today) {
         String by = doctorAccessRepo.findUserName(userID);
         if (caseRepo.takeReview(caseID, userID, lockTimeoutMinutes, by != null ? by : String.valueOf(userID)) == 0) {
             throw refused(userID, caseID, today);
         }
-        logger.info("Review: caseID={} taken by userID={}", caseID, userID);
-        return view(userID, caseID, today);
     }
 
     /**

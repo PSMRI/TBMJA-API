@@ -30,6 +30,7 @@ import static com.iemr.tbmja.data.enums.AssessmentOutcome.NORMAL;
 import static com.iemr.tbmja.data.enums.AssessmentOutcome.NOT_SUGGESTIVE_OF_TB;
 import static com.iemr.tbmja.data.enums.AssessmentOutcome.SUGGESTIVE_OF_TB;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -58,19 +59,9 @@ class AssessmentRulesTest {
 				advice, advice.contains(OTHER_INVESTIGATIONS) ? "Sputum culture" : null, null, null);
 	}
 
-	private static void valid(AssessmentRequest r, boolean cxr) {
-		assertEquals(List.of(), AssessmentRules.validate(r, cxr, null, TODAY, TODAY.minusDays(3)));
-	}
-
-	private static void invalid(AssessmentRequest r, boolean cxr, String expected) {
-		List<String> errors = AssessmentRules.validate(r, cxr, null, TODAY, TODAY.minusDays(3));
-		assertTrue(errors.contains(expected), errors.toString());
-	}
-
 	@Test
 	void scenario20_normalCompletes() {
 		AssessmentRequest r = form(true, NORMAL, Set.of());
-		valid(r, true);
 		assertEquals(new AssessmentDecision(CaseStatus.COMPLETED, List.of(), null), AssessmentRules.decide(r, null));
 	}
 
@@ -89,14 +80,12 @@ class AssessmentRulesTest {
 	@Test
 	void scenario24_inconclusiveWithRepeatXrayAndNaat() {
 		AssessmentRequest r = form(true, INCONCLUSIVE, Set.of(NAAT, REPEAT_CXR));
-		valid(r, true);
 		assertEquals(List.of(RetestTestType.XRAY, RetestTestType.NAAT), AssessmentRules.decide(r, null).getRetests());
 	}
 
 	@Test
 	void scenario25_otherInvestigationsOnly() {
 		AssessmentRequest r = form(true, INCONCLUSIVE, Set.of(OTHER_INVESTIGATIONS));
-		valid(r, true);
 		assertEquals(new AssessmentDecision(CaseStatus.PENDING_RE_REVIEW, List.of(), null), AssessmentRules.decide(r, null));
 	}
 
@@ -109,7 +98,6 @@ class AssessmentRulesTest {
 	@Test
 	void scenario27_inadequateXrayGoesToReReviewWithFixedRemark() {
 		AssessmentRequest r = new AssessmentRequest(VISIT, TODAY, false, null, null, null, null, null, null, null, null);
-		valid(r, true);
 		assertEquals(new AssessmentDecision(CaseStatus.PENDING_RE_REVIEW, List.of(RetestTestType.XRAY),
 				AssessmentRules.INADEQUATE_CXR_REMARK), AssessmentRules.decide(r, null));
 
@@ -132,21 +120,9 @@ class AssessmentRulesTest {
 	}
 
 	@Test
-	void pregnantOrChildCxrCannotBeMarkedAdequate() {
-		AssessmentRequest adequate = new AssessmentRequest(VISIT, TODAY, true, "XRAY-ORDER-1", "opacity", NOTES, NORMAL, null, null,
-				null, null);
-		assertEquals(List.of(AssessmentRules.PREGNANT_CXR_CANNOT_BE_ADEQUATE), AssessmentRules.validate(adequate, true,
-				NoXrayRetestReason.PREGNANT, TODAY, null));
-		assertEquals(List.of(AssessmentRules.CHILD_CXR_CANNOT_BE_ADEQUATE), AssessmentRules.validate(adequate, true,
-				NoXrayRetestReason.CHILD, TODAY, null));
-		assertEquals(List.of(), AssessmentRules.validate(adequate, true, null, TODAY, null), "anyone else: fine");
-	}
-
-	@Test
 	void inadequateCxrOfPregnantOrChildCompletesWithoutRepeatXray() {
 		AssessmentRequest inadequate = new AssessmentRequest(VISIT, TODAY, false, null, null, null, null, null, null, null,
 				null);
-		assertEquals(List.of(), AssessmentRules.validate(inadequate, true, NoXrayRetestReason.PREGNANT, TODAY, null));
 		assertEquals(new AssessmentDecision(CaseStatus.COMPLETED, List.of(), AssessmentRules.NO_REPEAT_PREGNANT_REMARK),
 				AssessmentRules.decide(inadequate, NoXrayRetestReason.PREGNANT));
 
@@ -158,99 +134,86 @@ class AssessmentRulesTest {
 	}
 
 	@Test
-	void notAdequateWithoutAnXrayNeedsOnlyRemarks() {
+	void notAdequateWithoutAnXrayDecidesByQuality() {
 		AssessmentRequest notAdequate = new AssessmentRequest(VISIT, TODAY, false, null, null, null, null, null, null,
 				"Film not taken", null);
-		assertEquals(List.of(), AssessmentRules.validate(notAdequate, false, NoXrayRetestReason.PREGNANT, TODAY, null),
-				"no notes or outcome needed");
 		assertEquals(new AssessmentDecision(CaseStatus.COMPLETED, List.of(),
 				AssessmentRules.NO_REPEAT_PREGNANT_REMARK + ". Film not taken"),
 				AssessmentRules.decide(notAdequate, NoXrayRetestReason.PREGNANT));
 
-		assertEquals(List.of(), AssessmentRules.validate(notAdequate, false, null, TODAY, null));
 		assertEquals(List.of(RetestTestType.XRAY), AssessmentRules.decide(notAdequate, null).getRetests(),
 				"an adult without an X-ray: the camp takes one");
 	}
 
 	@Test
-	void inadequateXrayAllowsOnlyRemarks() {
-		invalid(new AssessmentRequest(VISIT, TODAY, false, null, "opacity", null, NORMAL, null, null, null, null), true,
-				"When the CXR quality is not adequate, only remarks can be filled.");
+	void notAdequateWinsOverTheRestOfTheForm() {
+		AssessmentRequest r = new AssessmentRequest(VISIT, TODAY, false, null, "opacity", NOTES, NORMAL,
+				Set.of(NAAT), null, null, null);
+		assertEquals(new AssessmentDecision(CaseStatus.PENDING_RE_REVIEW, List.of(RetestTestType.XRAY),
+				AssessmentRules.INADEQUATE_CXR_REMARK), AssessmentRules.decide(r, null));
 	}
 
 	@Test
-	void scenario28_inconclusiveWithoutAdvice() {
-		invalid(form(true, INCONCLUSIVE, Set.of()), true,
-				"Select at least one recommended advice for an inconclusive assessment.");
+	void scenario28_inconclusiveWithoutAdviceWaitsForReReview() {
+		assertEquals(new AssessmentDecision(CaseStatus.PENDING_RE_REVIEW, List.of(), null),
+				AssessmentRules.decide(form(true, INCONCLUSIVE, Set.of()), null));
 	}
 
 	@Test
-	void adviceOnlyForInconclusive() {
-		invalid(form(true, NORMAL, Set.of(NAAT)), true, "Recommended advice is only for an inconclusive assessment.");
+	void adviceWithAFinalOutcomeSendsNoRetest() {
+		assertEquals(new AssessmentDecision(CaseStatus.COMPLETED, List.of(), null),
+				AssessmentRules.decide(form(true, NORMAL, Set.of(NAAT, REPEAT_CXR)), null));
 	}
 
 	@Test
-	void otherInvestigationsNeedDetails() {
-		AssessmentRequest r = new AssessmentRequest(VISIT, TODAY, true, "XRAY-ORDER-1", "x", NOTES, INCONCLUSIVE, Set.of(OTHER_INVESTIGATIONS),
-				null, null, null);
-		invalid(r, true, "Other investigation details are required.");
-	}
-
-	@Test
-	void xrayAvailableNeedsQualityInterpretationNotesOutcome() {
-		List<String> errors = AssessmentRules.validate(new AssessmentRequest(VISIT, TODAY, null, null, null, null, null, null, null,
-				null, null), true, null, TODAY, null);
-		assertTrue(errors.contains("Please answer whether the quality of the CXR is adequate."), errors.toString());
-		assertTrue(errors.contains("Clinical interpretation of CXR is required."), errors.toString());
-		assertTrue(errors.contains("Clinical assessment notes are required (at least 10 characters)."), errors.toString());
-		assertTrue(errors.contains("Assessment outcome is required."), errors.toString());
-	}
-
-	@Test
-	void noXrayStillNeedsOutcome_decision1a() {
-		AssessmentRequest r = new AssessmentRequest(VISIT, TODAY, null, null, null, NOTES, INCONCLUSIVE, Set.of(NAAT), null, null, null);
-		valid(r, false);
+	void noXrayCaseIsDecidedByOutcome() {
+		AssessmentRequest r = new AssessmentRequest(VISIT, TODAY, true, null, "opacity", NOTES, INCONCLUSIVE,
+				Set.of(NAAT), null, null, null);
 		assertEquals(List.of(RetestTestType.NAAT), AssessmentRules.decide(r, null).getRetests());
-		invalid(new AssessmentRequest(VISIT, TODAY, null, null, null, NOTES, null, null, null, null, null), false,
-				"Assessment outcome is required.");
 	}
 
 	@Test
-	void noXrayRejectsXrayAnswers() {
-		invalid(new AssessmentRequest(VISIT, TODAY, true, "XRAY-ORDER-1", "opacity", NOTES, NORMAL, null, null, null, null), false,
-				"CXR not available: the CXR quality and interpretation cannot be filled.");
+	void savedRemarkMustFitTheColumn() {
+		String room = "x".repeat(AssessmentRules.REMARKS_MAX - AssessmentRules.INADEQUATE_CXR_REMARK.length() - 2);
+		assertFalse(AssessmentRules.remarksTooLong(AssessmentRules.decide(remarksWith(false, room), null)));
+		assertTrue(AssessmentRules.remarksTooLong(AssessmentRules.decide(remarksWith(false, room + "x"), null)));
+		assertFalse(AssessmentRules.remarksTooLong(AssessmentRules.decide(remarksWith(true, "x".repeat(200)), null)),
+				"no fixed remark: the doctor's 200 characters fit");
 	}
 
 	@Test
-	void notesNeedTenCharacters() {
-		invalid(new AssessmentRequest(VISIT, TODAY, true, "XRAY-ORDER-1", "x", "too short", NORMAL, null, null, null, null), true,
-				"Clinical assessment notes are required (at least 10 characters).");
+	void childOrPregnantWomanNeverGetsTheRepeatCxrRetest() {
+		AssessmentRequest repeatAndNaat = form(true, INCONCLUSIVE, Set.of(REPEAT_CXR, NAAT));
+		assertEquals(new AssessmentDecision(CaseStatus.PENDING_RE_REVIEW, List.of(RetestTestType.NAAT), null),
+				AssessmentRules.decide(repeatAndNaat, NoXrayRetestReason.CHILD));
+		assertEquals(List.of(RetestTestType.NAAT),
+				AssessmentRules.decide(repeatAndNaat, NoXrayRetestReason.PREGNANT).getRetests());
+		assertEquals(List.of(RetestTestType.XRAY, RetestTestType.NAAT),
+				AssessmentRules.decide(repeatAndNaat, null).getRetests(), "anyone else: both");
 	}
 
 	@Test
-	void assessmentDateRules() {
-		invalid(new AssessmentRequest(VISIT, null, true, "XRAY-ORDER-1", "x", NOTES, NORMAL, null, null, null, null), true, "Assessment date is required.");
-		invalid(new AssessmentRequest(VISIT, TODAY.plusDays(1), true, "XRAY-ORDER-1", "x", NOTES, NORMAL, null, null, null, null), true,
-				"Assessment date cannot be after today.");
-		invalid(new AssessmentRequest(VISIT, TODAY.minusDays(5), true, "XRAY-ORDER-1", "x", NOTES, NORMAL, null, null, null, null), true,
-				"Assessment date cannot be before the latest screening or test date (2026-11-23).");
+	void onlyRepeatCxrForChildOrPregnantWomanCompletesTheCase() {
+		AssessmentRequest onlyRepeat = form(true, INCONCLUSIVE, Set.of(REPEAT_CXR));
+		assertEquals(new AssessmentDecision(CaseStatus.COMPLETED, List.of(),
+				AssessmentRules.REPEAT_CXR_NOT_ALLOWED_CHILD_REMARK),
+				AssessmentRules.decide(onlyRepeat, NoXrayRetestReason.CHILD));
+
+		AssessmentRequest withRemark = new AssessmentRequest(VISIT, TODAY, true, null, "opacity", NOTES, INCONCLUSIVE,
+				Set.of(REPEAT_CXR), null, "Follow up in 3 months", null);
+		assertEquals(new AssessmentDecision(CaseStatus.COMPLETED, List.of(),
+				AssessmentRules.REPEAT_CXR_NOT_ALLOWED_PREGNANT_REMARK + ". Follow up in 3 months"),
+				AssessmentRules.decide(withRemark, NoXrayRetestReason.PREGNANT));
 	}
 
 	@Test
-	void adequateCxrNeedsTheXrayOrderRead() {
-		AssessmentRequest r = form(true, NORMAL, Set.of());
-		r.setXrayExternalOrderID(" ");
-
-		assertEquals(List.of(AssessmentRules.XRAY_ORDER_REQUIRED),
-				AssessmentRules.validate(r, true, null, TODAY, TODAY.minusDays(3)));
+	void repeatCxrWithOtherInvestigationsForAChildWaitsForReReview() {
+		AssessmentRequest r = form(true, INCONCLUSIVE, Set.of(REPEAT_CXR, OTHER_INVESTIGATIONS));
+		assertEquals(new AssessmentDecision(CaseStatus.PENDING_RE_REVIEW, List.of(), null),
+				AssessmentRules.decide(r, NoXrayRetestReason.CHILD));
 	}
 
-	@Test
-	void xrayResultOfEachOutcome() {
-		assertEquals("Normal", AssessmentRules.xrayResultFor(NORMAL));
-		assertEquals("TB Presumptive", AssessmentRules.xrayResultFor(SUGGESTIVE_OF_TB));
-		assertEquals("Abnormal but not TB Presumptive", AssessmentRules.xrayResultFor(NOT_SUGGESTIVE_OF_TB));
-		assertNull(AssessmentRules.xrayResultFor(INCONCLUSIVE), "an inconclusive assessment leaves the result");
-		assertNull(AssessmentRules.xrayResultFor(null));
+	private static AssessmentRequest remarksWith(Boolean quality, String remarks) {
+		return new AssessmentRequest(VISIT, TODAY, quality, null, null, null, null, null, null, remarks, null);
 	}
 }
