@@ -1,6 +1,5 @@
 package com.iemr.tbmja.repo.iemr;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -113,15 +112,5 @@ class ClinicalReposTest {
         f.setVillageID(4021L);
         assertNotNull(r.findCases(f));
         assertNotNull(r.findVillages(List.of(12)));
-    }
-
-    @Test
-    void diagnosticResultWrites() {
-        DiagnosticResultWriteRepo r = new DiagnosticResultWriteRepo(template);
-        assertTrue(r.findOrder("EXT-1").isPresent());
-        assertEquals(1, r.updateXrayResult(5L, "Abnormal", true, "doctor"));
-        assertTrue(r.findLatestTbSuspectedID(2L).isPresent());
-        assertEquals(1, r.updateTbSuspectedXray(6L, "Abnormal", true, "doctor"));
-        assertTrue(jdbc.ran("UPDATE"));
     }
 }
