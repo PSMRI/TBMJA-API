@@ -47,7 +47,7 @@ public class SubmitResponse {
 	/** the camp visit assessed */
 	private Long visitCode;
 
-	/** the chest X-ray order whose result now holds the doctor's reading; null when the CXR was not adequate */
+	/** the chest X-ray order the doctor read, as sent; null when none was sent */
 	private String xrayExternalOrderID;
 
 	/** the case's new status: COMPLETED or PENDING_RE_REVIEW */
