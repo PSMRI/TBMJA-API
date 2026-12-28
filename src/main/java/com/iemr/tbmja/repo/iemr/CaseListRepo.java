@@ -61,6 +61,9 @@ public class CaseListRepo {
 	 * The joins are split so a query joins only what it reads. Every join is LEFT and on a primary or unique key, so
 	 * leaving out a join the query does not use never changes the rows or their number. The lookups are written as
 	 * subqueries in the ON condition, which works on every MySQL 8 version.
+	 * Details, address and contacts rows synced from a van are found by VanSerialNo + VanID. The row with the
+	 * mapping's number as its own ID is used only when there is no van match and the same user created it and the
+	 * mapping: otherwise that number is usually another person's row.
 	 */
 
 	/** The beneficiary's newest identity mapping (m). */
@@ -74,26 +77,29 @@ public class CaseListRepo {
 	static final String JOIN_DETAILS = """
 			  LEFT JOIN db_identity.i_beneficiarydetails d
 			         ON d.BeneficiaryDetailsId = COALESCE(
-			              (SELECT x.BeneficiaryDetailsId FROM db_identity.i_beneficiarydetails x
-			                WHERE x.VanSerialNo = m.BenDetailsId AND x.VanID = m.VanID LIMIT 1),
-			              m.BenDetailsId)
+			              (SELECT MAX(x.BeneficiaryDetailsId) FROM db_identity.i_beneficiarydetails x
+			                WHERE x.VanSerialNo = m.BenDetailsId AND x.VanID = m.VanID),
+			              (SELECT y.BeneficiaryDetailsId FROM db_identity.i_beneficiarydetails y
+			                WHERE y.BeneficiaryDetailsId = m.BenDetailsId AND y.CreatedBy = m.CreatedBy))
 			""";
 
 	/** The beneficiary's address (a); needs {@link #JOIN_MAPPING}. */
 	static final String JOIN_ADDRESS = """
 			  LEFT JOIN db_identity.i_beneficiaryaddress a
 			         ON a.BenAddressID = COALESCE(
-			              (SELECT x.BenAddressID FROM db_identity.i_beneficiaryaddress x
-			                WHERE x.VanSerialNo = m.BenAddressId AND x.VanID = m.VanID LIMIT 1),
-			              m.BenAddressId)
+			              (SELECT MAX(x.BenAddressID) FROM db_identity.i_beneficiaryaddress x
+			                WHERE x.VanSerialNo = m.BenAddressId AND x.VanID = m.VanID),
+			              (SELECT y.BenAddressID FROM db_identity.i_beneficiaryaddress y
+			                WHERE y.BenAddressID = m.BenAddressId AND y.CreatedBy = m.CreatedBy))
 			""";
 
 	private static final String JOIN_CONTACTS = """
 			  LEFT JOIN db_identity.i_beneficiarycontacts ct
 			         ON ct.BenContactsID = COALESCE(
-			              (SELECT x.BenContactsID FROM db_identity.i_beneficiarycontacts x
-			                WHERE x.VanSerialNo = m.BenContactsId AND x.VanID = m.VanID LIMIT 1),
-			              m.BenContactsId)
+			              (SELECT MAX(x.BenContactsID) FROM db_identity.i_beneficiarycontacts x
+			                WHERE x.VanSerialNo = m.BenContactsId AND x.VanID = m.VanID),
+			              (SELECT y.BenContactsID FROM db_identity.i_beneficiarycontacts y
+			                WHERE y.BenContactsID = m.BenContactsId AND y.CreatedBy = m.CreatedBy))
 			""";
 
 	private static final String JOIN_REGISTRATION = """

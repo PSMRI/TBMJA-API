@@ -31,6 +31,8 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -46,6 +48,7 @@ import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import com.iemr.tbmja.data.enums.AssessmentAdvice;
 import com.iemr.tbmja.data.enums.AssessmentOutcome;
@@ -58,7 +61,6 @@ import com.iemr.tbmja.data.iemr.ClinicalAssessmentCase;
 import com.iemr.tbmja.data.iemr.RetestRequest;
 import com.iemr.tbmja.dto.clinicalassessment.AssessmentRequest;
 import com.iemr.tbmja.dto.clinicalassessment.SubmitResponse;
-import com.iemr.tbmja.dto.clinicalassessment.XrayOrderRow;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.iemr.tbmja.dto.clinicalassessment.annotation.CxrAnnotationRequest;
 import com.iemr.tbmja.dto.clinicalassessment.annotation.AnnotationItem;
@@ -68,6 +70,7 @@ import com.iemr.tbmja.repo.iemr.CaseEvidenceRepo;
 import com.iemr.tbmja.repo.iemr.ClinicalAssessmentCaseRepo;
 import com.iemr.tbmja.repo.iemr.ClinicalAssessmentRepo;
 import com.iemr.tbmja.repo.iemr.DoctorAccessRepo;
+import com.iemr.tbmja.repo.iemr.DiagnosticResultRepo;
 import com.iemr.tbmja.repo.iemr.RetestRequestRepo;
 import com.iemr.tbmja.service.clinicalassessment.assessment.AssessmentRules;
 
@@ -85,7 +88,7 @@ class AssessmentServiceTest {
 	private CaseReviewService caseReviewService;
 	private CxrAnnotationService annotationService;
 	private BeneficiaryDetailsService beneficiaryDetailsService;
-	private XrayReadingService xrayReadingService;
+	private DiagnosticResultRepo diagnosticResultRepo;
 	private AssessmentService service;
 	private ClinicalAssessmentCase theCase;
 
@@ -100,22 +103,22 @@ class AssessmentServiceTest {
 		CaseEvidenceRepo clock = mock(CaseEvidenceRepo.class);
 		annotationService = mock(CxrAnnotationService.class);
 		beneficiaryDetailsService = mock(BeneficiaryDetailsService.class);
-		xrayReadingService = mock(XrayReadingService.class);
+		diagnosticResultRepo = mock(DiagnosticResultRepo.class);
 		service = new AssessmentService(new CaseAccessService(access, caseRepo), caseReviewService, caseRepo,
 				assessmentRepo, retestRepo, doctorRepo, clock, annotationService, beneficiaryDetailsService,
-				xrayReadingService, 1440);
+				diagnosticResultRepo);
 
 		when(access.allowedCampIDs(DOCTOR, null)).thenReturn(List.of(409));
 		theCase = new ClinicalAssessmentCase();
 		theCase.setCaseID(1L);
 		theCase.setBenRegID(35130L);
 		theCase.setVanID(409);
+		theCase.setBeneficiaryID(947705813085L);
 		theCase.setStatus(CaseStatus.IN_REVIEW);
 		theCase.setXrayState(XrayState.ABNORMAL);
 		theCase.setEvidenceUpdatedAt(NOW.minusDays(2));
 		when(caseRepo.findById(1L)).thenReturn(Optional.of(theCase));
 		when(beneficiaryDetailsService.isVisitOf(theCase, VISIT)).thenReturn(true);
-		when(caseRepo.holdReview(1L, DOCTOR, 1440)).thenReturn(1);
 		when(caseRepo.finishReview(eq(1L), eq(DOCTOR), anyString(), any(), anyString())).thenReturn(1);
 		when(clock.databaseNow()).thenReturn(NOW);
 		DoctorAccessRepo.Doctor doctor = new DoctorAccessRepo.Doctor() {
@@ -150,12 +153,22 @@ class AssessmentServiceTest {
 	}
 
 	@Test
-	void draftNeedsTheReview() {
-		when(caseRepo.holdReview(1L, DOCTOR, 1440)).thenReturn(0);
+	void draftLocksTheCaseForTheDoctorBeforeSaving() {
+		service.saveDraft(DOCTOR, 1L,
+				new AssessmentRequest(VISIT, null, null, null, null, "half", null, null, null, null, null), TODAY);
+
+		InOrder order = inOrder(caseReviewService, assessmentRepo);
+		order.verify(caseReviewService).lockCase(DOCTOR, 1L, TODAY);
+		order.verify(assessmentRepo).save(any());
+	}
+
+	@Test
+	void draftOnACaseLockedByAnotherDoctorIs409() {
+		doThrow(new ConflictException("In review by Dr other.")).when(caseReviewService).lockCase(DOCTOR, 1L, TODAY);
 
 		ConflictException e = assertThrows(ConflictException.class, () -> service.saveDraft(DOCTOR, 1L,
 				new AssessmentRequest(VISIT, null, null, null, null, "half", null, null, null, null, null), TODAY));
-		assertEquals(AssessmentService.NOT_HOLDING, e.getMessage());
+		assertEquals("In review by Dr other.", e.getMessage());
 		verify(assessmentRepo, never()).save(any());
 	}
 
@@ -209,7 +222,7 @@ class AssessmentServiceTest {
 		SubmitResponse r = service.submit(DOCTOR, 1L, inconclusive(AssessmentAdvice.NAAT, AssessmentAdvice.REPEAT_CXR),
 				TODAY);
 
-		assertEquals(new SubmitResponse(1L, 50L, 2, VISIT, null, CaseStatus.PENDING_RE_REVIEW,
+		assertEquals(new SubmitResponse(1L, 50L, 2, VISIT, "XRAY-ORDER-1", CaseStatus.PENDING_RE_REVIEW,
 				List.of(RetestTestType.XRAY, RetestTestType.NAAT)), r);
 		assertFalse(draft.getIsDraft());
 		assertEquals(NOW, draft.getSubmittedAt());
@@ -292,14 +305,30 @@ class AssessmentServiceTest {
 	}
 
 	@Test
-	void childsCxrMarkedAdequateIs400() {
+	void childsCxrMarkedAdequateIsSubmittedWithTheInterpretation() {
 		when(beneficiaryDetailsService.dateOfBirth(35130L)).thenReturn(TODAY.minusYears(8));
 
-		BadRequestException e = assertThrows(BadRequestException.class, () -> service.submit(DOCTOR, 1L,
-				inconclusive(AssessmentAdvice.NAAT), TODAY));
+		SubmitResponse r = service.submit(DOCTOR, 1L, inconclusive(AssessmentAdvice.NAAT), TODAY);
 
-		assertTrue(e.getMessage().startsWith("This case is of a child aged 3 to 13 years"), e.getMessage());
-		verify(assessmentRepo, never()).save(any());
+		assertEquals(CaseStatus.PENDING_RE_REVIEW, r.getStatus());
+		ArgumentCaptor<ClinicalAssessment> saved = ArgumentCaptor.forClass(ClinicalAssessment.class);
+		verify(assessmentRepo).save(saved.capture());
+		assertTrue(saved.getValue().getCxrQualityAdequate());
+		assertEquals("Right upper zone opacity", saved.getValue().getCxrInterpretation());
+	}
+
+	@Test
+	void pregnantWomansCxrMarkedAdequateIsSubmittedWithTheInterpretation() {
+		theCase.setIsPregnant(true);
+
+		SubmitResponse r = service.submit(DOCTOR, 1L, new AssessmentRequest(VISIT, TODAY, true, "XRAY-ORDER-1",
+				"Clear lungs", NOTES, AssessmentOutcome.NORMAL, null, null, null, null), TODAY);
+
+		assertEquals(CaseStatus.COMPLETED, r.getStatus());
+		ArgumentCaptor<ClinicalAssessment> saved = ArgumentCaptor.forClass(ClinicalAssessment.class);
+		verify(assessmentRepo).save(saved.capture());
+		assertEquals("Clear lungs", saved.getValue().getCxrInterpretation());
+		assertEquals(AssessmentOutcome.NORMAL, saved.getValue().getOutcome());
 	}
 
 	@Test
@@ -315,21 +344,80 @@ class AssessmentServiceTest {
 	}
 
 	@Test
-	void brokenRuleIs400WithAllProblemsAndSavesNothing() {
-		BadRequestException e = assertThrows(BadRequestException.class, () -> service.submit(DOCTOR, 1L,
-				new AssessmentRequest(VISIT, TODAY, true, "XRAY-ORDER-1", null, null, null, null, null, null, null), TODAY));
+	void incompleteFormIsSavedAsSent() {
+		SubmitResponse r = service.submit(DOCTOR, 1L,
+				new AssessmentRequest(VISIT, null, true, null, null, null, null, null, null, null, null), TODAY);
 
-		assertTrue(e.getMessage().contains("Clinical interpretation of CXR is required."));
-		assertTrue(e.getMessage().contains("Assessment outcome is required."));
+		assertEquals(CaseStatus.COMPLETED, r.getStatus());
+		ArgumentCaptor<ClinicalAssessment> saved = ArgumentCaptor.forClass(ClinicalAssessment.class);
+		verify(assessmentRepo).save(saved.capture());
+		assertEquals(TODAY, saved.getValue().getAssessmentDate(), "no date sent: today");
+		assertNull(saved.getValue().getCxrInterpretation());
+		assertNull(saved.getValue().getOutcome());
+	}
+
+	@Test
+	void childsRepeatCxrAdviceSendsNoXrayRetest() {
+		when(beneficiaryDetailsService.dateOfBirth(35130L)).thenReturn(TODAY.minusYears(8));
+
+		SubmitResponse r = service.submit(DOCTOR, 1L, inconclusive(AssessmentAdvice.NAAT, AssessmentAdvice.REPEAT_CXR),
+				TODAY);
+
+		assertEquals(CaseStatus.PENDING_RE_REVIEW, r.getStatus());
+		assertEquals(List.of(RetestTestType.NAAT), r.getRetestRequests());
+	}
+
+	@Test
+	void pregnantWomansOnlyRepeatCxrAdviceCompletesTheCase() {
+		theCase.setIsPregnant(true);
+
+		SubmitResponse r = service.submit(DOCTOR, 1L, inconclusive(AssessmentAdvice.REPEAT_CXR), TODAY);
+
+		assertEquals(CaseStatus.COMPLETED, r.getStatus());
+		assertEquals(List.of(), r.getRetestRequests());
+		verify(retestRepo, never()).save(any());
+	}
+
+	@Test
+	void tooLongRemarksWithInadequateCxrIs400AndSavesNothing() {
+		String remarks = "x".repeat(190);
+
+		BadRequestException e = assertThrows(BadRequestException.class, () -> service.submit(DOCTOR, 1L,
+				new AssessmentRequest(VISIT, TODAY, false, null, null, null, null, null, null, remarks, null), TODAY));
+
+		assertEquals(AssessmentRules.REMARKS_TOO_LONG, e.getMessage());
 		verify(assessmentRepo, never()).save(any());
 		verify(caseRepo, never()).finishReview(anyLong(), anyInt(), anyString(), any(), anyString());
 	}
 
 	@Test
-	void submitWithoutTheReviewIs409() {
-		when(caseRepo.holdReview(1L, DOCTOR, 1440)).thenReturn(0);
-		assertThrows(ConflictException.class, () -> service.submit(DOCTOR, 1L, inconclusive(AssessmentAdvice.NAAT), TODAY));
+	void submitLocksTheCaseThenEndsTheReview() {
+		service.submit(DOCTOR, 1L, inconclusive(AssessmentAdvice.NAAT), TODAY);
+
+		InOrder order = inOrder(caseReviewService, assessmentRepo, caseRepo);
+		order.verify(caseReviewService).lockCase(DOCTOR, 1L, TODAY);
+		order.verify(assessmentRepo).save(any());
+		order.verify(caseRepo).finishReview(1L, DOCTOR, "PENDING_RE_REVIEW", "INCONCLUSIVE", "chetan03");
+	}
+
+	@Test
+	void submitOnACaseLockedByAnotherDoctorIs409() {
+		doThrow(new ConflictException("In review by Dr other.")).when(caseReviewService).lockCase(DOCTOR, 1L, TODAY);
+
+		ConflictException e = assertThrows(ConflictException.class,
+				() -> service.submit(DOCTOR, 1L, inconclusive(AssessmentAdvice.NAAT), TODAY));
+		assertEquals("In review by Dr other.", e.getMessage());
 		verify(assessmentRepo, never()).save(any());
+		verify(caseRepo, never()).finishReview(anyLong(), anyInt(), anyString(), any(), anyString());
+	}
+
+	@Test
+	void submitThatLostTheCaseMidwayIs409() {
+		when(caseRepo.finishReview(eq(1L), eq(DOCTOR), anyString(), any(), anyString())).thenReturn(0);
+
+		ConflictException e = assertThrows(ConflictException.class,
+				() -> service.submit(DOCTOR, 1L, inconclusive(AssessmentAdvice.NAAT), TODAY));
+		assertEquals(AssessmentService.CASE_CHANGED, e.getMessage());
 	}
 
 	@Test
@@ -375,17 +463,14 @@ class AssessmentServiceTest {
 	}
 
 	@Test
-	void markingsNeedAnXray() {
+	void markingsAreSavedEvenWithoutAnXray() {
 		theCase.setXrayState(XrayState.NOT_DONE);
+		AssessmentRequest request = draftWith(arrowOn54());
 
-		BadRequestException e = assertThrows(BadRequestException.class,
-				() -> service.saveDraft(DOCTOR, 1L, draftWith(arrowOn54()), TODAY));
-		assertEquals(AssessmentService.ANNOTATIONS_NEED_XRAY, e.getMessage());
-		verify(annotationService, never()).saveWithDraft(any(), any(), any(), any(), any(), any());
+		service.saveDraft(DOCTOR, 1L, request, TODAY);
 
-		// Removing markings is always allowed.
-		service.saveDraft(DOCTOR, 1L, draftWith(List.of(new CxrAnnotationRequest(54L, null, null, List.of()))), TODAY);
-		service.saveDraft(DOCTOR, 1L, draftWith(List.of()), TODAY);
+		verify(annotationService).saveWithDraft(eq(theCase), any(), eq(request.getCxrAnnotations()), eq(DOCTOR),
+				any(), any());
 	}
 
 	@Test
@@ -410,27 +495,33 @@ class AssessmentServiceTest {
 	}
 
 	@Test
-	void noXrayCaseStoresNoXrayAnswers() {
+	void noXrayCaseSavesTheXrayAnswersAsSent() {
 		theCase.setXrayState(XrayState.NOT_DONE);
 
-		service.submit(DOCTOR, 1L, new AssessmentRequest(VISIT, TODAY, null, null, null, NOTES, AssessmentOutcome.NOT_SUGGESTIVE_OF_TB,
-				null, null, null, null), TODAY);
+		service.submit(DOCTOR, 1L, new AssessmentRequest(VISIT, TODAY, true, null, "No obvious findings", NOTES,
+				AssessmentOutcome.NOT_SUGGESTIVE_OF_TB, null, null, null, null), TODAY);
 
 		ArgumentCaptor<ClinicalAssessment> saved = ArgumentCaptor.forClass(ClinicalAssessment.class);
 		verify(assessmentRepo).save(saved.capture());
-		assertFalse(saved.getValue().getCxrAvailable());
-		assertNull(saved.getValue().getCxrQualityAdequate());
+		assertFalse(saved.getValue().getCxrAvailable(), "the case had no X-ray");
+		assertTrue(saved.getValue().getCxrQualityAdequate());
+		assertEquals("No obvious findings", saved.getValue().getCxrInterpretation());
 	}
 
 	@Test
-	void adequateCxrWritesTheReadingToTheXrayOrder() {
-		XrayOrderRow order = new XrayOrderRow(2121L, 947705813085L, "XRAY_CHEST", VISIT, 1386L);
-		when(xrayReadingService.checkOrder(theCase, VISIT, "XRAY-ORDER-1")).thenReturn(order);
+	void inadequateCxrWithOtherFieldsFilledStillAsksForAnXray() {
+		SubmitResponse r = service.submit(DOCTOR, 1L, new AssessmentRequest(VISIT, TODAY, false, null, "opacity",
+				NOTES, AssessmentOutcome.NORMAL, null, null, null, null), TODAY);
 
-		SubmitResponse r = service.submit(DOCTOR, 1L, new AssessmentRequest(VISIT, TODAY, true, "XRAY-ORDER-1",
+		assertEquals(CaseStatus.PENDING_RE_REVIEW, r.getStatus());
+		assertEquals(List.of(RetestTestType.XRAY), r.getRetestRequests());
+	}
+
+	@Test
+	void submitSavesTheXrayOrderAsSent() {
+		SubmitResponse r = service.submit(DOCTOR, 1L, new AssessmentRequest(VISIT, TODAY, true, " XRAY-ORDER-1 ",
 				"Cavity right upper zone", NOTES, AssessmentOutcome.SUGGESTIVE_OF_TB, null, null, null, null), TODAY);
 
-		verify(xrayReadingService).record(order, AssessmentOutcome.SUGGESTIVE_OF_TB, 1L, "chetan03");
 		assertEquals("XRAY-ORDER-1", r.getXrayExternalOrderID());
 		ArgumentCaptor<ClinicalAssessment> saved = ArgumentCaptor.forClass(ClinicalAssessment.class);
 		verify(assessmentRepo).save(saved.capture());
@@ -438,38 +529,58 @@ class AssessmentServiceTest {
 	}
 
 	@Test
-	void wrongXrayOrderSavesNothing() {
-		when(xrayReadingService.checkOrder(theCase, VISIT, "XRAY-ORDER-1"))
-				.thenThrow(new BadRequestException(XrayReadingService.NOT_AN_XRAY_OF_VISIT));
+	void submitSavesTheOutcomeOnTheXrayResultRead() {
+		when(diagnosticResultRepo.findLatestXrayResultID("XRAY-ORDER-1", 947705813085L)).thenReturn(Optional.of(1386L));
 
-		BadRequestException e = assertThrows(BadRequestException.class, () -> service.submit(DOCTOR, 1L,
-				new AssessmentRequest(VISIT, TODAY, true, "XRAY-ORDER-1", "Clear lungs", NOTES,
-						AssessmentOutcome.NORMAL, null, null, null, null), TODAY));
+		service.submit(DOCTOR, 1L, new AssessmentRequest(VISIT, TODAY, true, " XRAY-ORDER-1 ", "Cavity", NOTES,
+				AssessmentOutcome.SUGGESTIVE_OF_TB, null, null, null, null), TODAY);
 
-		assertEquals(XrayReadingService.NOT_AN_XRAY_OF_VISIT, e.getMessage());
-		verify(assessmentRepo, never()).save(any());
-		verify(xrayReadingService, never()).record(any(), any(), any(), any());
+		verify(diagnosticResultRepo).saveClinicalAssessmentResult(1386L, "SUGGESTIVE_OF_TB", "chetan03");
 	}
 
 	@Test
-	void inadequateCxrLeavesTheXrayOrderAlone() {
-		SubmitResponse r = service.submit(DOCTOR, 1L, new AssessmentRequest(VISIT, TODAY, false, "XRAY-ORDER-1", null,
-				null, null, null, null, null, null), TODAY);
+	void outcomeIsNotSavedWhenTheOrderIsNotThisBeneficiarysXrayResult() {
+		when(diagnosticResultRepo.findLatestXrayResultID("XRAY-ORDER-1", 947705813085L)).thenReturn(Optional.empty());
 
-		verify(xrayReadingService, never()).checkOrder(any(), any(), any());
-		verify(xrayReadingService, never()).record(any(), any(), any(), any());
+		service.submit(DOCTOR, 1L, new AssessmentRequest(VISIT, TODAY, true, "XRAY-ORDER-1", "Cavity", NOTES,
+				AssessmentOutcome.NORMAL, null, null, null, null), TODAY);
+
+		verify(diagnosticResultRepo, never()).saveClinicalAssessmentResult(any(), any(), any());
+	}
+
+	@Test
+	void outcomeIsNotSavedWithoutAnXrayOrderOrAnOutcome() {
+		service.submit(DOCTOR, 1L, new AssessmentRequest(VISIT, TODAY, true, null, "Clear", NOTES,
+				AssessmentOutcome.NORMAL, null, null, null, null), TODAY);
+		service.submit(DOCTOR, 1L, new AssessmentRequest(VISIT, TODAY, false, "XRAY-ORDER-1", null, null, null,
+				null, null, null, null), TODAY);
+
+		verify(diagnosticResultRepo, never()).findLatestXrayResultID(any(), any());
+		verify(diagnosticResultRepo, never()).saveClinicalAssessmentResult(any(), any(), any());
+	}
+
+	@Test
+	void draftNeverSavesTheOutcomeOnTheXrayResult() {
+		service.saveDraft(DOCTOR, 1L, new AssessmentRequest(VISIT, null, true, "XRAY-ORDER-1", null, null,
+				AssessmentOutcome.NORMAL, null, null, null, null), TODAY);
+
+		verify(diagnosticResultRepo, never()).saveClinicalAssessmentResult(any(), any(), any());
+	}
+
+	@Test
+	void submitWithoutAnXrayOrderIsFine() {
+		SubmitResponse r = service.submit(DOCTOR, 1L, new AssessmentRequest(VISIT, TODAY, true, null,
+				"Clear lungs", NOTES, AssessmentOutcome.NORMAL, null, null, null, null), TODAY);
+
+		assertEquals(CaseStatus.COMPLETED, r.getStatus());
 		assertNull(r.getXrayExternalOrderID());
-		ArgumentCaptor<ClinicalAssessment> saved = ArgumentCaptor.forClass(ClinicalAssessment.class);
-		verify(assessmentRepo).save(saved.capture());
-		assertNull(saved.getValue().getXrayExternalOrderID());
 	}
 
 	@Test
-	void draftKeepsTheXrayOrderSentWithoutChecks() {
+	void draftSavesTheXrayOrderAsSent() {
 		service.saveDraft(DOCTOR, 1L, new AssessmentRequest(VISIT, null, true, " XRAY-ORDER-1 ", null, null, null,
 				null, null, null, null), TODAY);
 
-		verify(xrayReadingService, never()).checkOrder(any(), any(), any());
 		ArgumentCaptor<ClinicalAssessment> saved = ArgumentCaptor.forClass(ClinicalAssessment.class);
 		verify(assessmentRepo).save(saved.capture());
 		assertEquals("XRAY-ORDER-1", saved.getValue().getXrayExternalOrderID());
