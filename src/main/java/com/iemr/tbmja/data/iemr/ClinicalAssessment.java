@@ -90,7 +90,7 @@ public class ClinicalAssessment {
 	@Column(name = "CxrQualityAdequate")
 	private Boolean cxrQualityAdequate;
 
-	/** external order ID of the chest X-ray order the doctor read; its result holds the doctor's reading */
+	/** external order ID of the chest X-ray order the doctor read, as sent by the UI (not checked) */
 	@Column(name = "XrayExternalOrderID")
 	private String xrayExternalOrderID;
 
