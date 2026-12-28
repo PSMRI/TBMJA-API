@@ -29,11 +29,11 @@ import static com.iemr.tbmja.data.enums.AssessmentAdvice.REPEAT_CXR;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import com.iemr.tbmja.data.enums.AssessmentAdvice;
@@ -46,32 +46,30 @@ import com.iemr.tbmja.data.iemr.ClinicalAssessment;
 import com.iemr.tbmja.data.iemr.ClinicalAssessmentCase;
 import com.iemr.tbmja.data.iemr.RetestRequest;
 import com.iemr.tbmja.dto.clinicalassessment.AssessmentRequest;
-import com.iemr.tbmja.dto.clinicalassessment.annotation.CxrAnnotationRequest;
 import com.iemr.tbmja.dto.clinicalassessment.CaseDetailsResponse;
 import com.iemr.tbmja.dto.clinicalassessment.SubmitResponse;
-import com.iemr.tbmja.dto.clinicalassessment.XrayOrderRow;
 import com.iemr.tbmja.exception.BadRequestException;
 import com.iemr.tbmja.exception.ConflictException;
 import com.iemr.tbmja.repo.iemr.CaseEvidenceRepo;
 import com.iemr.tbmja.repo.iemr.ClinicalAssessmentCaseRepo;
 import com.iemr.tbmja.repo.iemr.ClinicalAssessmentRepo;
+import com.iemr.tbmja.repo.iemr.DiagnosticResultRepo;
 import com.iemr.tbmja.repo.iemr.DoctorAccessRepo;
 import com.iemr.tbmja.repo.iemr.RetestRequestRepo;
 import com.iemr.tbmja.service.clinicalassessment.assessment.AssessmentRules;
 import com.iemr.tbmja.dto.clinicalassessment.AssessmentDecision;
 
 /**
- * Draft save and submit of the assessment form. Both need the caller to hold the
- * case's review (Review button) and restart its time-out. Submit saves the assessment as the next visit, moves the
- * case on, sends retest requests to the camp and ends the review, all in one transaction.
+ * Draft save and submit of the assessment form. Both save what the UI sends, without form rules. Both lock the case
+ * for the caller (409 when another doctor holds it). Submit saves the assessment as the next visit, moves the case
+ * on, sends retest requests to the camp and ends the review, all in one transaction.
  */
 @Service
 public class AssessmentService {
 
     private static final Logger logger = LoggerFactory.getLogger(AssessmentService.class);
 
-    static final String NOT_HOLDING = "You are not reviewing this case now. Please click Review first.";
-    static final String ANNOTATIONS_NEED_XRAY = "Annotations can be saved only when the case has an X-ray.";
+    static final String CASE_CHANGED = "This case was changed by someone else. Please open it again.";
     static final String VISIT_NOT_OF_CASE = "visitCode is not a visit of this case's beneficiary.";
     private static final Set<RetestStatus> OPEN = Set.of(RetestStatus.REQUESTED, RetestStatus.ORDERED);
     /** DownSynced value of a draft: the camp down-sync never picks it, so drafts stay on central. */
@@ -88,16 +86,14 @@ public class AssessmentService {
     private final CaseEvidenceRepo clock;
     private final CxrAnnotationService annotationService;
     private final BeneficiaryDetailsService beneficiaryDetailsService;
-    private final XrayReadingService xrayReadingService;
-    private final int lockTimeoutMinutes;
+    private final DiagnosticResultRepo diagnosticResultRepo;
 
     public AssessmentService(CaseAccessService caseAccessService, CaseReviewService caseReviewService,
                              ClinicalAssessmentCaseRepo caseRepo, ClinicalAssessmentRepo assessmentRepo,
                              RetestRequestRepo retestRequestRepo, DoctorAccessRepo doctorAccessRepo,
                              CaseEvidenceRepo clock, CxrAnnotationService annotationService,
                              BeneficiaryDetailsService beneficiaryDetailsService,
-                             XrayReadingService xrayReadingService,
-                             @Value("${clinical-assessment.case.lock.timeout-minutes:1440}") int lockTimeoutMinutes) {
+                             DiagnosticResultRepo diagnosticResultRepo) {
         this.caseAccessService = caseAccessService;
         this.caseReviewService = caseReviewService;
         this.caseRepo = caseRepo;
@@ -107,26 +103,26 @@ public class AssessmentService {
         this.clock = clock;
         this.annotationService = annotationService;
         this.beneficiaryDetailsService = beneficiaryDetailsService;
-        this.xrayReadingService = xrayReadingService;
-        this.lockTimeoutMinutes = lockTimeoutMinutes;
+        this.diagnosticResultRepo = diagnosticResultRepo;
     }
 
     /**
      * Saves the case's single draft (created on the first save, updated after). Partly filled forms are fine.
-     * Restarts the review time-out; the case status does not change. Returns the case screen data.
+     * The case must be unlocked or locked by the caller (409 otherwise); it is then locked for the caller (In
+     * review) and the review time-out restarts. All in one transaction: a failed save leaves no lock. Returns the
+     * case screen data.
      */
     @Transactional
     public CaseDetailsResponse saveDraft(Integer userID, Long caseID, AssessmentRequest request, LocalDate today) {
         ClinicalAssessmentCase c = caseAccessService.visibleCase(userID, caseID);
-        holdReview(userID, caseID);
+        caseReviewService.lockCase(userID, caseID, today);
         checkVisit(c, request.getVisitCode());
         DoctorAccessRepo.Doctor doctor = doctorAccessRepo.findDoctor(userID);
 
         ClinicalAssessment draft = assessmentRepo
                 .findFirstByCaseIDAndIsDraftTrueAndDeletedFalseOrderByAssessmentIDDesc(caseID)
                 .orElseGet(() -> newAssessment(c, userName(doctor, userID)));
-        LocalDate assessmentDate = request.getAssessmentDate() != null ? request.getAssessmentDate() : today;
-        fill(draft, request, c, doctor, userID, assessmentDate);
+        fill(draft, request, c, doctor, userID, dateOrToday(request, today));
         draft.setVisitNo((int) assessmentRepo.countByCaseIDAndIsDraftFalseAndDeletedFalse(caseID) + 1);
         draft.setVisitCode(request.getVisitCode());
         draft.setRemarks(trimToNull(request.getRemarks()));
@@ -136,7 +132,6 @@ public class AssessmentService {
 
         // The markings on the X-ray: replaced when sent, kept as they were when left out.
         if (request.getCxrAnnotations() != null) {
-            checkXrayForAnnotations(c, request);
             annotationService.saveWithDraft(c, draft, request.getCxrAnnotations(), userID,
                     doctorName(doctor, userID), userName(doctor, userID));
         }
@@ -145,52 +140,109 @@ public class AssessmentService {
     }
 
     /**
-     * Checks the form, saves it as the next visit (the draft becomes this row), applies the outcome to the case,
-     * creates retest requests for the camp, cancels open ones on a final answer, and ends the review.
+     * Submits the form. No form rules: what the UI sends is saved as it is, and only the action follows from it
+     * (new status, retests for the camp, remarks; see {@link AssessmentRules#decide}). The outcome is also written
+     * to the result of the X-ray the doctor read, when the UI sent its xrayExternalOrderID.
+     * <p>
+     * The case must be unlocked or locked by the caller (409 otherwise). An unlocked case is locked only while the
+     * submit runs, so no other doctor can take it midway; the submit clears the lock. One transaction: a failed
+     * submit leaves the case as it was.
      */
     @Transactional
     public SubmitResponse submit(Integer userID, Long caseID, AssessmentRequest request, LocalDate today) {
+        // 1. The doctor may work on this case: it is on their camps and no other doctor holds it.
         ClinicalAssessmentCase c = caseAccessService.visibleCase(userID, caseID);
-        holdReview(userID, caseID);
+        caseReviewService.lockCase(userID, caseID, today);
 
-        boolean cxrAvailable = hasXrayResult(c);
-        LocalDate earliestDate = null;
-        if (c.getEvidenceUpdatedAt() != null) {
-            earliestDate = c.getEvidenceUpdatedAt().toLocalDate();
-        }
-        // A pregnant woman or a child aged 3 to 13 (on the assessment date) gets no repeat X-ray.
-        LocalDate dateOfBirth = beneficiaryDetailsService.dateOfBirth(c.getBenRegID());
-        NoXrayRetestReason noXrayRetest = AssessmentRules.noXrayRetestReason(Boolean.TRUE.equals(c.getIsPregnant()),
-                dateOfBirth, request.getAssessmentDate());
-        List<String> errors = AssessmentRules.validate(request, cxrAvailable, noXrayRetest, today, earliestDate);
-        if (!errors.isEmpty()) {
-            throw new BadRequestException(String.join(" ", errors));
-        }
+        // 2. The visit must be this beneficiary's.
         checkVisit(c, request.getVisitCode());
-        if (request.getCxrAnnotations() != null) {
-            checkXrayForAnnotations(c, request);
-        }
-        // An adequate CXR: the X-ray order the doctor read must be a chest X-ray of this visit with a result.
-        XrayOrderRow xrayOrder = null;
-        if (Boolean.TRUE.equals(request.getCxrQualityAdequate())) {
-            xrayOrder = xrayReadingService.checkOrder(c, request.getVisitCode(), request.getXrayExternalOrderID());
-        }
+
+        // 3. What the form means for the case: new status, retests and remarks. The remarks must fit the column.
+        LocalDate assessmentDate = dateOrToday(request, today);
+        NoXrayRetestReason noXrayRetest = noXrayRetestReason(c, assessmentDate);
         AssessmentDecision decision = AssessmentRules.decide(request, noXrayRetest);
+        if (AssessmentRules.remarksTooLong(decision)) {
+            throw new BadRequestException(AssessmentRules.REMARKS_TOO_LONG);
+        }
 
         DoctorAccessRepo.Doctor doctor = doctorAccessRepo.findDoctor(userID);
         String by = userName(doctor, userID);
         LocalDateTime now = clock.databaseNow();
 
-        ClinicalAssessment assessment = assessmentRepo
-                .findFirstByCaseIDAndIsDraftTrueAndDeletedFalseOrderByAssessmentIDDesc(caseID)
-                .orElseGet(() -> newAssessment(c, by));
-        fill(assessment, request, c, doctor, userID, request.getAssessmentDate());
-        assessment.setIsDraft(false);
-        // Submitted, the X-ray order is kept only with an adequate CXR (it was checked above).
-        if (xrayOrder == null) {
-            assessment.setXrayExternalOrderID(null);
+        // 4. Save the form as the next visit (the draft, if any, becomes this visit).
+        ClinicalAssessment assessment = saveSubmitted(c, request, decision, doctor, userID, assessmentDate, now);
+
+        // 5. The doctor's outcome on the result of the X-ray they read (only when the UI sent that X-ray).
+        saveOutcomeOnXrayResult(c, request, by);
+
+        // 6. The X-ray markings (the ones sent, else the draft's) get version numbers and become final.
+        annotationService.saveWithSubmit(c, assessment, request.getCxrAnnotations(), userID,
+                doctorName(doctor, userID), by);
+
+        // 7. Retest requests for the camp.
+        updateRetests(c, assessment, request, decision, now, by);
+
+        // 8. The case gets its new status and outcome, and the lock is cleared.
+        String outcome = request.getOutcome() == null ? null : request.getOutcome().name();
+        if (caseRepo.finishReview(caseID, userID, decision.getStatus().name(), outcome, by) != 1) {
+            throw new ConflictException(CASE_CHANGED);
         }
-        assessment.setVisitNo((int) assessmentRepo.countByCaseIDAndIsDraftFalseAndDeletedFalse(caseID) + 1);
+
+        logger.info("Assessment submitted: caseID={}, visit={}, status={}, retests={}", caseID,
+                assessment.getVisitNo(), decision.getStatus(), decision.getRetests());
+        return new SubmitResponse(caseID, assessment.getAssessmentID(), assessment.getVisitNo(),
+                assessment.getVisitCode(), assessment.getXrayExternalOrderID(), decision.getStatus(),
+                decision.getRetests());
+    }
+
+    /**
+     * Writes the doctor's outcome (e.g. SUGGESTIVE_OF_TB) to tb_diagnostic_result.clinical_assessment_result of the
+     * X-ray the doctor read. Does nothing when no xrayExternalOrderID or no outcome was sent, or when the ID is not a
+     * chest X-ray of this beneficiary with a result.
+     */
+    private void saveOutcomeOnXrayResult(ClinicalAssessmentCase c, AssessmentRequest request, String by) {
+        String externalOrderID = trimToNull(request.getXrayExternalOrderID());
+        if (externalOrderID == null || request.getOutcome() == null) {
+            return;
+        }
+        Optional<Long> resultID = diagnosticResultRepo.findLatestXrayResultID(externalOrderID, c.getBeneficiaryID());
+        if (resultID.isEmpty()) {
+            logger.info("Outcome not saved on an X-ray result: caseID={}, order {} is not a chest X-ray of this "
+                    + "beneficiary with a result", c.getCaseID(), externalOrderID);
+            return;
+        }
+        diagnosticResultRepo.saveClinicalAssessmentResult(resultID.get(), request.getOutcome().name(), by);
+        logger.info("Outcome saved on X-ray result: caseID={}, resultID={}, outcome={}", c.getCaseID(),
+                resultID.get(), request.getOutcome());
+    }
+
+    /** The assessment date sent, or today when none was sent. */
+    private static LocalDate dateOrToday(AssessmentRequest request, LocalDate today) {
+        if (request.getAssessmentDate() != null) {
+            return request.getAssessmentDate();
+        }
+        return today;
+    }
+
+    /** PREGNANT or CHILD (aged 3 to 13 on the assessment date) when no repeat X-ray may be asked; else null. */
+    private NoXrayRetestReason noXrayRetestReason(ClinicalAssessmentCase c, LocalDate assessmentDate) {
+        boolean pregnant = Boolean.TRUE.equals(c.getIsPregnant());
+        LocalDate dateOfBirth = beneficiaryDetailsService.dateOfBirth(c.getBenRegID());
+        return AssessmentRules.noXrayRetestReason(pregnant, dateOfBirth, assessmentDate);
+    }
+
+    /** Saves the form as the case's next submitted visit: the draft row when there is one, else a new row. */
+    private ClinicalAssessment saveSubmitted(ClinicalAssessmentCase c, AssessmentRequest request,
+                                             AssessmentDecision decision, DoctorAccessRepo.Doctor doctor,
+                                             Integer userID, LocalDate assessmentDate, LocalDateTime now) {
+        String by = userName(doctor, userID);
+        ClinicalAssessment assessment = assessmentRepo
+                .findFirstByCaseIDAndIsDraftTrueAndDeletedFalseOrderByAssessmentIDDesc(c.getCaseID())
+                .orElseGet(() -> newAssessment(c, by));
+        fill(assessment, request, c, doctor, userID, assessmentDate);
+        int submittedVisits = (int) assessmentRepo.countByCaseIDAndIsDraftFalseAndDeletedFalse(c.getCaseID());
+        assessment.setIsDraft(false);
+        assessment.setVisitNo(submittedVisits + 1);
         assessment.setVisitCode(request.getVisitCode());
         assessment.setRemarks(decision.getRemarks());
         assessment.setResultingStatus(decision.getStatus());
@@ -198,41 +250,32 @@ public class AssessmentService {
         assessment.setSubmittedAt(now);
         assessment.setModifiedBy(by);
         assessment.setDownSynced(DOWN_SYNC_READY);
-        assessment = assessmentRepo.save(assessment);
+        return assessmentRepo.save(assessment);
+    }
 
-        // The doctor's reading becomes the X-ray order's result (and TB confirmed for "Suggestive of TB").
-        if (xrayOrder != null) {
-            xrayReadingService.record(xrayOrder, request.getOutcome(), caseID, by);
-        }
-
-        // The markings on the X-ray images (the ones sent, else the draft's) get version numbers and are final.
-        annotationService.saveWithSubmit(c, assessment, request.getCxrAnnotations(), userID,
-                doctorName(doctor, userID), by);
-
-        List<RetestRequest> open = retestRequestRepo.findByCaseIDInAndStatusInAndDeletedFalse(List.of(caseID), OPEN);
+    /**
+     * A completed case cancels the camp's open retest requests. Each retest the decision asks for is created,
+     * unless one for that test is already open.
+     */
+    private void updateRetests(ClinicalAssessmentCase c, ClinicalAssessment assessment, AssessmentRequest request,
+                               AssessmentDecision decision, LocalDateTime now, String by) {
+        List<RetestRequest> open = retestRequestRepo.findByCaseIDInAndStatusInAndDeletedFalse(
+                List.of(c.getCaseID()), OPEN);
         if (decision.getStatus() == CaseStatus.COMPLETED) {
             for (RetestRequest openRequest : open) {
                 cancel(openRequest, by);
             }
             retestRequestRepo.saveAll(open);
         }
-        for (RetestTestType type : decision.getRetests()) {
-            if (!hasOpenRequest(open, type)) {
-                boolean inadequateCxr = Boolean.FALSE.equals(request.getCxrQualityAdequate());
-                String reason = retestReason(type, inadequateCxr);
-                retestRequestRepo.save(newRetest(c, assessment.getAssessmentID(), type, reason, now, by));
-            }
-        }
 
-        if (caseRepo.finishReview(caseID, userID, decision.getStatus().name(),
-                request.getOutcome() == null ? null : request.getOutcome().name(), by) != 1) {
-            throw new ConflictException(NOT_HOLDING);
+        boolean inadequateCxr = Boolean.FALSE.equals(request.getCxrQualityAdequate());
+        for (RetestTestType type : decision.getRetests()) {
+            if (hasOpenRequest(open, type)) {
+                continue;
+            }
+            String reason = retestReason(type, inadequateCxr);
+            retestRequestRepo.save(newRetest(c, assessment.getAssessmentID(), type, reason, now, by));
         }
-        logger.info("Assessment submitted: caseID={}, visit={}, status={}, retests={}", caseID,
-                assessment.getVisitNo(), decision.getStatus(), decision.getRetests());
-        return new SubmitResponse(caseID, assessment.getAssessmentID(), assessment.getVisitNo(),
-                assessment.getVisitCode(), assessment.getXrayExternalOrderID(), decision.getStatus(),
-                decision.getRetests());
     }
 
     /** 400 unless the visit has records of the case's beneficiary (the visitCode the beneficiary API showed). */
@@ -251,31 +294,6 @@ public class AssessmentService {
         assessment.setReasonAiInvalidCxr(Boolean.TRUE.equals(c.getReasonAiInvalidCxr()));
     }
 
-    /**
-     * 409 unless the caller holds the review and it has not timed out; restarts the time-out when held.
-     */
-    private void holdReview(Integer userID, Long caseID) {
-        if (caseRepo.holdReview(caseID, userID, lockTimeoutMinutes) != 1) {
-            throw new ConflictException(NOT_HOLDING);
-        }
-    }
-
-    /**
-     * 400 when markings are sent but the case has no X-ray ("CXR not available" on the form). Removing markings (an
-     * empty list) is always allowed.
-     */
-    private static void checkXrayForAnnotations(ClinicalAssessmentCase c, AssessmentRequest request) {
-        boolean hasMarkings = false;
-        for (CxrAnnotationRequest image : request.getCxrAnnotations()) {
-            if (!image.getAnnotations().isEmpty()) {
-                hasMarkings = true;
-            }
-        }
-        if (hasMarkings && !hasXrayResult(c)) {
-            throw new BadRequestException(ANNOTATIONS_NEED_XRAY);
-        }
-    }
-
     private static ClinicalAssessment newAssessment(ClinicalAssessmentCase c, String by) {
         ClinicalAssessment a = new ClinicalAssessment();
         a.setCaseID(c.getCaseID());
@@ -287,7 +305,8 @@ public class AssessmentService {
     }
 
     /**
-     * Copies the form and the doctor onto the row. The doctor who saved last is the one shown.
+     * Copies the form, as sent, and the doctor onto the row. The doctor who saved last is the one shown.
+     * CxrAvailable records whether the case had an X-ray result at the time.
      */
     private static void fill(ClinicalAssessment a, AssessmentRequest r, ClinicalAssessmentCase c,
                              DoctorAccessRepo.Doctor doctor, Integer userID, LocalDate assessmentDate) {
@@ -298,12 +317,7 @@ public class AssessmentService {
         a.setDoctorName(doctorName(doctor, userID));
         a.setSpecialisation(doctor == null ? null : doctor.getSpecialisation());
         a.setCxrAvailable(cxrAvailable);
-        // Without an X-ray result only "not adequate" is kept (it is what moves the case on).
-        Boolean quality = r.getCxrQualityAdequate();
-        if (!cxrAvailable && !Boolean.FALSE.equals(quality)) {
-            quality = null;
-        }
-        a.setCxrQualityAdequate(quality);
+        a.setCxrQualityAdequate(r.getCxrQualityAdequate());
         a.setXrayExternalOrderID(trimToNull(r.getXrayExternalOrderID()));
         a.setCxrInterpretation(trimToNull(r.getCxrInterpretation()));
         a.setClinicalNotes(trimToNull(r.getClinicalNotes()));
