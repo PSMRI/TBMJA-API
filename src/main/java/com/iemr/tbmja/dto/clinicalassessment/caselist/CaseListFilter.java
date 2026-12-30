@@ -47,8 +47,8 @@ public class CaseListFilter {
 	private CaseType type;
 
 	/**
-	 * true: only cases listed for an invalid X-ray AI result (reason D); false: only cases listed for the other rules
-	 * (A, B or C); null: all
+	 * true: only cases listed for a government-machine test awaiting its result (reason D); false: only cases listed
+	 * for the other rules (A, B or C); null: all
 	 */
 	private Boolean aiInvalidCxr;
 

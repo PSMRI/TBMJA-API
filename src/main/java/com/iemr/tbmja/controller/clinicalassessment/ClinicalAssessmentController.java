@@ -93,7 +93,8 @@ public class ClinicalAssessmentController {
 
     @GetMapping("/counts")
     @Operation(summary = "Tab counts of the doctor's cases", description = "All linked camps, or one camp with vanID. "
-            + "aiInvalidCxr=true counts the AI-invalid tab, false the tab of the other rules, none all cases. "
+            + "aiInvalidCxr=true counts the tab of reason D (government-machine test awaiting its result, with "
+            + "documents), false the tab of the other rules, none all cases. "
             + "403 if vanID is not linked to the doctor.")
     public ResponseEntity<ApiResponse<CaseCountsResponse>> counts(
             @RequestAttribute(JwtUserIdValidationFilter.USER_ID_ATTRIBUTE) Integer userID,
@@ -176,11 +177,16 @@ public class ClinicalAssessmentController {
     @PostMapping("/case/{caseID}/assessment/submit")
     @Operation(summary = "Submit the assessment", description = "Checks the form (400 with every problem), saves it as "
             + "the next visit, moves the case to Completed or Pending Re-review, sends retest requests to the camp and "
-            + "ends the review. Only the doctor holding the review (409 otherwise).")
+            + "ends the review. Only the doctor holding the review (409 otherwise). With fromCXRAssessment=true (the "
+            + "CXR Assessment tab): xrayExternalOrderID must be the beneficiary's latest chest X-ray order (not "
+            + "closed), the outcome must be NORMAL, SUGGESTIVE_OF_TB, NOT_SUGGESTIVE_OF_TB or INCONCLUSIVE, and the "
+            + "reading becomes that X-ray's result: its result row is overwritten (created when it has none) and the "
+            + "order is completed, both sent to the camp. Inconclusive keeps the result.")
     public ResponseEntity<ApiResponse<SubmitResponse>> submit(
             @RequestAttribute(JwtUserIdValidationFilter.USER_ID_ATTRIBUTE) Integer userID, @PathVariable Long caseID,
+            @RequestParam(required = false, defaultValue = "false") boolean fromCXRAssessment,
             @Valid @RequestBody AssessmentRequest request) {
         return ResponseEntity.ok(ApiResponse.success("Assessment submitted",
-                assessmentService.submit(userID, caseID, request, LocalDate.now())));
+                assessmentService.submit(userID, caseID, request, fromCXRAssessment, LocalDate.now())));
     }
 }

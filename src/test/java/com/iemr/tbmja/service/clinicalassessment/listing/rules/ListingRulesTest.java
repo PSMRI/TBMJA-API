@@ -197,25 +197,42 @@ class ListingRulesTest {
 	}
 
 	@Test
-	void ruleD_aiInvalidXrayAndNaatNotDoneOrNegative() {
-		assertListed(decide(xray("AI Invalid Result"), NaatState.NOT_DONE, false, false, ADULT, CAMP),
-				ListingReason.AI_INVALID_CXR);
-		assertListed(decide(XrayState.INVALID, NaatState.NEGATIVE, false, false, ADULT, CAMP),
-				ListingReason.AI_INVALID_CXR);
+	void ruleD_govtTestAwaitingResultIsListedWhateverTheOtherTests() {
+		assertListed(govtTestAwaitingResult(XrayState.PENDING, NaatState.NOT_DONE, ADULT, CAMP),
+				ListingReason.GOVT_TEST_AWAITING_RESULT);
+		assertListed(govtTestAwaitingResult(XrayState.PENDING, NaatState.PENDING, ADULT, CAMP),
+				ListingReason.GOVT_TEST_AWAITING_RESULT);
+		assertListed(govtTestAwaitingResult(XrayState.NORMAL, NaatState.NEGATIVE, ADULT, CAMP),
+				ListingReason.GOVT_TEST_AWAITING_RESULT);
 	}
 
 	@Test
-	void ruleD_waitsForAPendingNaatAndNeverListsNaatPositive() {
-		assertNotListed(decide(XrayState.INVALID, NaatState.PENDING, true, true, ADULT, CAMP),
-				NotListedReason.RESULT_PENDING);
-		assertNotListed(decide(XrayState.INVALID, NaatState.POSITIVE, true, true, ADULT, CAMP),
+	void ruleD_isStillNeverListedWithNaatPositiveOrWithoutACamp() {
+		assertNotListed(govtTestAwaitingResult(XrayState.PENDING, NaatState.POSITIVE, ADULT, CAMP),
 				NotListedReason.NAAT_POSITIVE);
+		assertNotListed(govtTestAwaitingResult(XrayState.PENDING, NaatState.NOT_DONE, ADULT, null),
+				NotListedReason.NO_CAMP);
 	}
 
 	@Test
-	void childWithAiInvalidXrayHasBothReasons() {
-		assertListed(decide(XrayState.INVALID, NaatState.NOT_DONE, false, false, LocalDate.of(2018, 1, 1), CAMP),
-				ListingReason.CHILD, ListingReason.AI_INVALID_CXR);
+	void childWithAGovtTestAwaitingResultHasBothReasons() {
+		assertListed(govtTestAwaitingResult(XrayState.PENDING, NaatState.NOT_DONE, LocalDate.of(2018, 1, 1), CAMP),
+				ListingReason.CHILD, ListingReason.GOVT_TEST_AWAITING_RESULT);
+	}
+
+	@Test
+	void aiInvalidXrayIsNoLongerAReasonToList() {
+		assertNotListed(decide(xray("AI Invalid Result"), NaatState.NOT_DONE, false, false, ADULT, CAMP),
+				NotListedReason.NOT_ELIGIBLE);
+		assertNotListed(decide(XrayState.INVALID, NaatState.NEGATIVE, true, true, ADULT, CAMP),
+				NotListedReason.NOT_ELIGIBLE);
+	}
+
+	private static ListingDecision govtTestAwaitingResult(XrayState xray, NaatState naat, LocalDate dob,
+			Integer vanID) {
+		Evidence evidence = new Evidence(xray, naat, false, false, dob, vanID);
+		evidence.setGovtTestAwaitingResult(true);
+		return ListingRules.decide(evidence, TODAY);
 	}
 
 	@Test

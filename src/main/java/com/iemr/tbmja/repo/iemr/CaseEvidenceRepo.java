@@ -171,11 +171,17 @@ public class CaseEvidenceRepo {
 				bool(rs, "is_truenat_conducted"), rs.getString("truenat_result")));
 	}
 
-	/** X-ray and NAAT device orders of the beneficiaries (by AMRIT ID), each with its own test's result. */
+	/**
+	 * X-ray and NAAT device orders of the beneficiaries (by AMRIT ID), each with its own test's result, its provider
+	 * and whether it has a document.
+	 */
 	public List<DeviceTestRecord> findDeviceTests(Collection<Long> beneficiaryIDs) {
 		return jdbc.query("""
 				SELECT o.beneficiary_id, o.external_order_id, o.order_type, o.status, o.vanID, o.created_date,
-				       r.id AS result_id, r.result_summary, r.created_date AS result_at
+				       r.id AS result_id, r.result_summary, r.created_date AS result_at, o.provider_code,
+				       EXISTS (SELECT 1 FROM tb_diagnostic_document d
+				                WHERE d.external_order_id = o.external_order_id
+				                  AND (d.deleted IS NULL OR d.deleted = 0)) AS has_document
 				  FROM tb_diagnostic_order o
 				  LEFT JOIN tb_diagnostic_result r
 				         ON r.external_order_id = o.external_order_id
@@ -187,7 +193,37 @@ public class CaseEvidenceRepo {
 				(rs, i) -> new DeviceTestRecord(rs.getLong("beneficiary_id"), rs.getString("external_order_id"),
 						rs.getString("order_type"), rs.getString("status"), integer(rs, "vanID"),
 						dateTime(rs, "created_date"), rs.getObject("result_id") != null,
-						rs.getString("result_summary"), dateTime(rs, "result_at")));
+						rs.getString("result_summary"), dateTime(rs, "result_at"), rs.getString("provider_code"),
+						rs.getBoolean("has_document")));
+	}
+
+	/**
+	 * Beneficiaries with a government-machine test waiting for its result that already has documents (listing rule
+	 * D), whose case does not have rule D yet. A document does not write to the change log, so when the documents
+	 * reach this server after their order, the nightly run would not check the beneficiary again; this finds them.
+	 * Starts from the open MANUAL_ENTRY orders (index idx_dorder_type_status_created), a small set.
+	 */
+	public List<Long> findGovtTestsAwaitingResult() {
+		return jdbc.queryForList("""
+				SELECT DISTINCT rm.BenRegId
+				  FROM tb_diagnostic_order o
+				  JOIN db_identity.m_beneficiaryregidmapping rm
+				    ON rm.BeneficiaryID = o.beneficiary_id AND (rm.Deleted IS NULL OR rm.Deleted = 0)
+				 WHERE o.order_type IN ('XRAY_CHEST', 'MTB', 'MTB_PLUS')
+				   AND o.status = 'MANUAL_ENTRY'
+				   AND (o.deleted IS NULL OR o.deleted = 0)
+				   AND (o.provider_code IS NULL OR TRIM(o.provider_code) IN ('', 'GOVERNMENT'))
+				   AND NOT EXISTS (SELECT 1 FROM tb_diagnostic_result r
+				                    WHERE r.external_order_id = o.external_order_id
+				                      AND (r.result_type = o.order_type OR r.result_type IS NULL)
+				                      AND (r.deleted IS NULL OR r.deleted = 0)
+				                      AND TRIM(COALESCE(r.result_summary, '')) <> '')
+				   AND EXISTS (SELECT 1 FROM tb_diagnostic_document d
+				                WHERE d.external_order_id = o.external_order_id
+				                  AND (d.deleted IS NULL OR d.deleted = 0))
+				   AND NOT EXISTS (SELECT 1 FROM t_clinical_assessment_case c
+				                    WHERE c.BenRegID = rm.BenRegId AND c.Deleted = 0 AND c.ReasonAiInvalidCxr = 1)
+				""", Map.of(), Long.class);
 	}
 
 	/**

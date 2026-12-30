@@ -27,7 +27,7 @@ import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
-/** One assessment submitted in the dashboard period, with its outcome and advice. */
+/** One assessment submitted in the dashboard period, with its outcome, advice and X-ray findings. */
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
@@ -46,4 +46,12 @@ public class DashboardAssessmentRow {
 	private boolean adviceReferHigherCentre;
 
 	private boolean adviceOtherInvestigations;
+
+	private boolean adviceNone;
+
+	/** JSON text of the chosen CXR interpretation categories as saved, e.g. ["LUNG_OPACITIES"]; null if none */
+	private String cxrInterpretationCategories;
+
+	/** free text as entered; null if none */
+	private String severityGrade;
 }

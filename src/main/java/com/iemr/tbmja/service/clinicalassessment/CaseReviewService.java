@@ -221,10 +221,14 @@ public class CaseReviewService {
         return new AssessmentView(a.getAssessmentID(), draft ? null : a.getVisitNo(), a.getVisitCode(), draft,
                 a.getAssessmentDate(),
                 a.getDoctorUserID(), a.getDoctorName(), a.getSpecialisation(), a.getCxrAvailable(),
-                a.getCxrQualityAdequate(), a.getXrayExternalOrderID(), a.getCxrInterpretation(), a.getClinicalNotes(), a.getOutcome(),
+                a.getCxrQualityAdequate(), a.getXrayExternalOrderID(), a.getCxrInterpretation(),
+                a.getClinicalNotes(), a.getCxrInterpretationCategories(), a.getCxrInterpretationSubOptions(),
+                a.getCxrOtherFindings(),
+                a.getSeverityGrade(), a.getAbnormalityLocationOtherSites(),
+                a.getOutcome(), a.getOutcomeSubConditions(), a.getOtherNonRespiratoryCondition(),
                 Boolean.TRUE.equals(a.getAdviceNaat()), Boolean.TRUE.equals(a.getAdviceRepeatCxr()),
                 Boolean.TRUE.equals(a.getAdviceReferHigherCentre()),
-                Boolean.TRUE.equals(a.getAdviceOtherInvestigations()),
+                Boolean.TRUE.equals(a.getAdviceOtherInvestigations()), Boolean.TRUE.equals(a.getAdviceNone()),
                 a.getOtherInvestigationDetails(), a.getRemarks(), a.getResultingStatus(), a.getSubmittedAt(),
                 a.getLastModDate() != null ? a.getLastModDate() : a.getCreatedDate(),
                 annotations,
@@ -244,7 +248,7 @@ public class CaseReviewService {
             reasons.add(ListingReason.CHILD);
         }
         if (Boolean.TRUE.equals(a.getReasonAiInvalidCxr())) {
-            reasons.add(ListingReason.AI_INVALID_CXR);
+            reasons.add(ListingReason.GOVT_TEST_AWAITING_RESULT);
         }
         return reasons;
     }

@@ -146,22 +146,25 @@ class CaseListingServiceTest {
 	}
 
 	@Test
-	void aiInvalidXrayCreatesACaseWithReasonD() {
-		assertEquals(ListingChange.LISTED, service.apply(BEN, evidence(XrayState.INVALID, NaatState.NOT_DONE), NOW));
+	void govtTestAwaitingResultCreatesACaseWithReasonD() {
+		BeneficiaryEvidence govt = evidence(XrayState.PENDING, NaatState.NOT_DONE);
+		govt.getEvidence().setGovtTestAwaitingResult(true);
+
+		assertEquals(ListingChange.LISTED, service.apply(BEN, govt, NOW));
 
 		ArgumentCaptor<ClinicalAssessmentCase> saved = ArgumentCaptor.forClass(ClinicalAssessmentCase.class);
 		verify(caseRepo).save(saved.capture());
-		assertTrue(saved.getValue().getReasonAiInvalidCxr());
+		assertTrue(saved.getValue().getReasonAiInvalidCxr(), "reason D is kept in the old column");
 		assertFalse(saved.getValue().getReasonAbnormalCxr());
-		assertEquals(XrayState.INVALID, saved.getValue().getXrayState());
+		assertEquals(XrayState.PENDING, saved.getValue().getXrayState());
 	}
 
 	@Test
-	void untouchedAiInvalidCaseIsWithdrawnWhenTheNewXrayIsNormal() {
+	void untouchedReasonDCaseIsWithdrawnWhenItsXrayGetsANormalResult() {
 		ClinicalAssessmentCase c = existing(CaseStatus.PENDING_INITIAL);
 		c.setReasonAbnormalCxr(false);
 		c.setReasonAiInvalidCxr(true);
-		c.setXrayState(XrayState.INVALID);
+		c.setXrayState(XrayState.PENDING);
 		open(c);
 		when(caseRepo.withdrawUntouched(101L, "NOT_ELIGIBLE", JOB_USER)).thenReturn(1);
 
@@ -172,11 +175,11 @@ class CaseListingServiceTest {
 	}
 
 	@Test
-	void aiInvalidCaseMovesToReasonAWhenTheNewXrayIsAbnormal() {
+	void reasonDCaseMovesToReasonAWhenItsXrayIsAbnormal() {
 		ClinicalAssessmentCase c = existing(CaseStatus.PENDING_INITIAL);
 		c.setReasonAbnormalCxr(false);
 		c.setReasonAiInvalidCxr(true);
-		c.setXrayState(XrayState.INVALID);
+		c.setXrayState(XrayState.PENDING);
 		open(c);
 
 		assertEquals(ListingChange.UPDATED,
@@ -293,7 +296,7 @@ class CaseListingServiceTest {
 				true, true, "Normal", null, null, null)));
 		when(evidenceRepo.findIdentities(List.of(BEN))).thenReturn(List.of(new IdentityRecord(BEN, 900L, null)));
 		when(evidenceRepo.findDeviceTests(List.of(900L))).thenReturn(List.of(new DeviceTestRecord(900L, "O1", "XRAY_CHEST",
-				"COMPLETED", 409, RECORD_AT, true, "TB Presumptive", RECORD_AT.plusHours(1))));
+				"COMPLETED", 409, RECORD_AT, true, "TB Presumptive", RECORD_AT.plusHours(1), "EMRLITE", true)));
 
 		ListingRunCounts counts = new ListingRunCounts();
 		service.process(List.of(BEN), NOW, counts);

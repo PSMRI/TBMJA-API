@@ -58,6 +58,9 @@ public class Evidence {
 	/** the latest screening has the key population answer "PREGNANCY"; not a listing rule, kept on the case */
 	private boolean pregnant;
 
+	/** a government-machine test is waiting for its result and has documents (listing rule D) */
+	private boolean govtTestAwaitingResult;
+
 	public Evidence(XrayState xray, NaatState naat, boolean symptomatic, boolean riskFactor, LocalDate dateOfBirth,
 			Integer vanID) {
 		xray = xray == null ? XrayState.NOT_DONE : xray;

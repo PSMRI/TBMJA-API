@@ -29,6 +29,10 @@ public enum ListingReason {
 	NO_CXR_HIGH_RISK,
 	/** C: child aged 3 to 14. */
 	CHILD,
-	/** D: the X-ray AI result is invalid, NAAT negative or not done. */
-	AI_INVALID_CXR
+	/**
+	 * D: a test done on a government machine is waiting for its result and has documents for the doctor to read
+	 * (provider GOVERNMENT or none, status MANUAL_ENTRY, no result summary, at least one document). Saved in the
+	 * case's ReasonAiInvalidCxr column, which held the old AI-invalid reason.
+	 */
+	GOVT_TEST_AWAITING_RESULT
 }

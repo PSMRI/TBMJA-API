@@ -42,6 +42,10 @@ public class Breakdown {
 
 	private Count sexUnknown;
 
+	/** under 3 years */
+	private Count underThree;
+
+	/** 3 to 14 years */
 	private Count children;
 
 	private Count adults;

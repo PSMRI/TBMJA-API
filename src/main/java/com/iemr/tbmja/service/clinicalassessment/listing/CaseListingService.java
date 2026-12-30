@@ -373,7 +373,7 @@ public class CaseListingService {
 			reasonA = decision.getReasons().contains(ListingReason.ABNORMAL_CXR);
 			reasonB = decision.getReasons().contains(ListingReason.NO_CXR_HIGH_RISK);
 			reasonC = decision.getReasons().contains(ListingReason.CHILD);
-			reasonD = decision.getReasons().contains(ListingReason.AI_INVALID_CXR);
+			reasonD = decision.getReasons().contains(ListingReason.GOVT_TEST_AWAITING_RESULT);
 		}
 		Evidence e = evidence.getEvidence();
 
@@ -402,6 +402,6 @@ public class CaseListingService {
 		c.setReasonAbnormalCxr(reasons.contains(ListingReason.ABNORMAL_CXR));
 		c.setReasonNoCxrHighRisk(reasons.contains(ListingReason.NO_CXR_HIGH_RISK));
 		c.setReasonChild(reasons.contains(ListingReason.CHILD));
-		c.setReasonAiInvalidCxr(reasons.contains(ListingReason.AI_INVALID_CXR));
+		c.setReasonAiInvalidCxr(reasons.contains(ListingReason.GOVT_TEST_AWAITING_RESULT));
 	}
 }

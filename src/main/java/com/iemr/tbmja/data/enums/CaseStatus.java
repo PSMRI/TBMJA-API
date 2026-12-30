@@ -21,7 +21,10 @@
  */
 package com.iemr.tbmja.data.enums;
 
-/** Status of a clinical assessment case (t_clinical_assessment_case.Status). */
+/**
+ * Status of a clinical assessment case (t_clinical_assessment_case.Status). REFER_HC: the doctor advised "Refer to
+ * higher centre".
+ */
 public enum CaseStatus {
-	PENDING_INITIAL, PENDING_RE_REVIEW, IN_REVIEW, COMPLETED, WITHDRAWN
+	PENDING_INITIAL, PENDING_RE_REVIEW, IN_REVIEW, COMPLETED, REFER_HC, WITHDRAWN
 }
