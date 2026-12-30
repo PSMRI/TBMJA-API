@@ -28,7 +28,9 @@ import static com.iemr.tbmja.data.enums.AssessmentAdvice.REPEAT_CXR;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -36,8 +38,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import com.iemr.tbmja.data.enums.AbnormalityLocation;
 import com.iemr.tbmja.data.enums.AssessmentAdvice;
+import com.iemr.tbmja.data.enums.AssessmentOutcome;
 import com.iemr.tbmja.data.enums.CaseStatus;
+import com.iemr.tbmja.data.enums.CxrInterpretationCategory;
 import com.iemr.tbmja.data.enums.NoXrayRetestReason;
 import com.iemr.tbmja.data.enums.RetestStatus;
 import com.iemr.tbmja.data.enums.RetestTestType;
@@ -46,6 +51,7 @@ import com.iemr.tbmja.data.iemr.ClinicalAssessment;
 import com.iemr.tbmja.data.iemr.ClinicalAssessmentCase;
 import com.iemr.tbmja.data.iemr.RetestRequest;
 import com.iemr.tbmja.dto.clinicalassessment.AssessmentRequest;
+import com.iemr.tbmja.dto.clinicalassessment.LatestXrayOrder;
 import com.iemr.tbmja.dto.clinicalassessment.CaseDetailsResponse;
 import com.iemr.tbmja.dto.clinicalassessment.SubmitResponse;
 import com.iemr.tbmja.exception.BadRequestException;
@@ -57,6 +63,7 @@ import com.iemr.tbmja.repo.iemr.DiagnosticResultRepo;
 import com.iemr.tbmja.repo.iemr.DoctorAccessRepo;
 import com.iemr.tbmja.repo.iemr.RetestRequestRepo;
 import com.iemr.tbmja.service.clinicalassessment.assessment.AssessmentRules;
+import com.iemr.tbmja.service.clinicalassessment.assessment.CxrInterpretationJson;
 import com.iemr.tbmja.dto.clinicalassessment.AssessmentDecision;
 
 /**
@@ -87,13 +94,14 @@ public class AssessmentService {
     private final CxrAnnotationService annotationService;
     private final BeneficiaryDetailsService beneficiaryDetailsService;
     private final DiagnosticResultRepo diagnosticResultRepo;
+    private final CxrResultService cxrResultService;
 
     public AssessmentService(CaseAccessService caseAccessService, CaseReviewService caseReviewService,
                              ClinicalAssessmentCaseRepo caseRepo, ClinicalAssessmentRepo assessmentRepo,
                              RetestRequestRepo retestRequestRepo, DoctorAccessRepo doctorAccessRepo,
                              CaseEvidenceRepo clock, CxrAnnotationService annotationService,
                              BeneficiaryDetailsService beneficiaryDetailsService,
-                             DiagnosticResultRepo diagnosticResultRepo) {
+                             DiagnosticResultRepo diagnosticResultRepo, CxrResultService cxrResultService) {
         this.caseAccessService = caseAccessService;
         this.caseReviewService = caseReviewService;
         this.caseRepo = caseRepo;
@@ -104,6 +112,7 @@ public class AssessmentService {
         this.annotationService = annotationService;
         this.beneficiaryDetailsService = beneficiaryDetailsService;
         this.diagnosticResultRepo = diagnosticResultRepo;
+        this.cxrResultService = cxrResultService;
     }
 
     /**
@@ -117,6 +126,7 @@ public class AssessmentService {
         ClinicalAssessmentCase c = caseAccessService.visibleCase(userID, caseID);
         caseReviewService.lockCase(userID, caseID, today);
         checkVisit(c, request.getVisitCode());
+        checkCxrInterpretationCodes(request);
         DoctorAccessRepo.Doctor doctor = doctorAccessRepo.findDoctor(userID);
 
         ClinicalAssessment draft = assessmentRepo
@@ -144,18 +154,45 @@ public class AssessmentService {
      * (new status, retests for the camp, remarks; see {@link AssessmentRules#decide}). The outcome is also written
      * to the result of the X-ray the doctor read, when the UI sent its xrayExternalOrderID.
      * <p>
+     * From the CXR Assessment tab (fromCXRAssessment): the X-ray order and an old-form outcome are required, and the
+     * doctor's reading becomes the result of the beneficiary's latest chest X-ray (see {@link CxrResultService}).
+     * <p>
      * The case must be unlocked or locked by the caller (409 otherwise). An unlocked case is locked only while the
      * submit runs, so no other doctor can take it midway; the submit clears the lock. One transaction: a failed
      * submit leaves the case as it was.
      */
     @Transactional
-    public SubmitResponse submit(Integer userID, Long caseID, AssessmentRequest request, LocalDate today) {
+    public SubmitResponse submit(Integer userID, Long caseID, AssessmentRequest request, boolean fromCxrAssessment,
+                                 LocalDate today) {
         // 1. The doctor may work on this case: it is on their camps and no other doctor holds it.
         ClinicalAssessmentCase c = caseAccessService.visibleCase(userID, caseID);
         caseReviewService.lockCase(userID, caseID, today);
 
-        // 2. The visit must be this beneficiary's.
+        // 2. The visit must be this beneficiary's, and the form's "required when chosen" fields must be filled.
         checkVisit(c, request.getVisitCode());
+        checkCxrInterpretationCodes(request);
+        CxrInterpretationCategory missingOtherSites = AssessmentRules.categoryMissingOtherSites(request);
+        if (missingOtherSites != null) {
+            throw new BadRequestException(String.format(AssessmentRules.OTHER_SITES_REQUIRED, missingOtherSites));
+        }
+        if (AssessmentRules.adviceNoneWithOtherAdvice(request)) {
+            throw new BadRequestException(AssessmentRules.ADVICE_NONE_WITH_OTHER_ADVICE);
+        }
+        if (AssessmentRules.otherInvestigationDetailsMissing(request)) {
+            throw new BadRequestException(AssessmentRules.OTHER_INVESTIGATION_DETAILS_REQUIRED);
+        }
+        if (AssessmentRules.cxrSubOptionWithoutItsCategory(request)) {
+            throw new BadRequestException(AssessmentRules.CXR_SUB_OPTION_NOT_OF_CATEGORY);
+        }
+        String outcomeProblem = AssessmentRules.outcomeDetailsProblem(request);
+        if (outcomeProblem != null) {
+            throw new BadRequestException(outcomeProblem);
+        }
+        // From the CXR Assessment tab: the X-ray whose result the reading replaces must be the latest one.
+        LatestXrayOrder cxrOrder = null;
+        if (fromCxrAssessment) {
+            cxrOrder = cxrResultService.checkOrder(c, request);
+        }
 
         // 3. What the form means for the case: new status, retests and remarks. The remarks must fit the column.
         LocalDate assessmentDate = dateOrToday(request, today);
@@ -172,8 +209,13 @@ public class AssessmentService {
         // 4. Save the form as the next visit (the draft, if any, becomes this visit).
         ClinicalAssessment assessment = saveSubmitted(c, request, decision, doctor, userID, assessmentDate, now);
 
-        // 5. The doctor's outcome on the result of the X-ray they read (only when the UI sent that X-ray).
-        saveOutcomeOnXrayResult(c, request, by);
+        // 5. The doctor's outcome on the result of the X-ray they read (only when the UI sent that X-ray). From the
+        //    CXR Assessment tab the reading becomes that X-ray's result.
+        if (cxrOrder != null) {
+            cxrResultService.writeResult(c, cxrOrder, request.getOutcome(), by);
+        } else {
+            saveOutcomeOnXrayResult(c, request, by);
+        }
 
         // 6. The X-ray markings (the ones sent, else the draft's) get version numbers and become final.
         annotationService.saveWithSubmit(c, assessment, request.getCxrAnnotations(), userID,
@@ -254,14 +296,16 @@ public class AssessmentService {
     }
 
     /**
-     * A completed case cancels the camp's open retest requests. Each retest the decision asks for is created,
-     * unless one for that test is already open.
+     * A completed or referred (REFER_HC) case cancels the camp's open retest requests. Each retest the decision asks
+     * for is created, unless one for that test is already open.
      */
     private void updateRetests(ClinicalAssessmentCase c, ClinicalAssessment assessment, AssessmentRequest request,
                                AssessmentDecision decision, LocalDateTime now, String by) {
         List<RetestRequest> open = retestRequestRepo.findByCaseIDInAndStatusInAndDeletedFalse(
                 List.of(c.getCaseID()), OPEN);
-        if (decision.getStatus() == CaseStatus.COMPLETED) {
+        boolean caseClosed = decision.getStatus() == CaseStatus.COMPLETED
+                || decision.getStatus() == CaseStatus.REFER_HC;
+        if (caseClosed) {
             for (RetestRequest openRequest : open) {
                 cancel(openRequest, by);
             }
@@ -321,11 +365,19 @@ public class AssessmentService {
         a.setXrayExternalOrderID(trimToNull(r.getXrayExternalOrderID()));
         a.setCxrInterpretation(trimToNull(r.getCxrInterpretation()));
         a.setClinicalNotes(trimToNull(r.getClinicalNotes()));
+        a.setCxrInterpretationCategories(trimToNull(r.getCxrInterpretationCategories()));
+        a.setCxrInterpretationSubOptions(trimToNull(r.getCxrInterpretationSubOptions()));
+        a.setCxrOtherFindings(otherFindingsIfChosen(r));
+        a.setSeverityGrade(trimToNull(r.getSeverityGrade()));
+        a.setAbnormalityLocationOtherSites(otherSitesIfChosen(r));
         a.setOutcome(r.getOutcome());
+        a.setOutcomeSubConditions(r.getOutcomeSubConditions());
+        a.setOtherNonRespiratoryCondition(otherNonRespiratoryIfChosen(r));
         a.setAdviceNaat(advice.contains(NAAT));
         a.setAdviceRepeatCxr(advice.contains(REPEAT_CXR));
         a.setAdviceReferHigherCentre(advice.contains(REFER_HIGHER_CENTRE));
         a.setAdviceOtherInvestigations(advice.contains(OTHER_INVESTIGATIONS));
+        a.setAdviceNone(advice.contains(AssessmentAdvice.NONE));
         a.setOtherInvestigationDetails(trimToNull(r.getOtherInvestigationDetails()));
     }
 
@@ -401,6 +453,54 @@ public class AssessmentService {
 
     static String userName(DoctorAccessRepo.Doctor doctor, Integer userID) {
         return doctor != null && doctor.getUserName() != null ? doctor.getUserName() : String.valueOf(userID);
+    }
+
+    /**
+     * The "Other sites" texts as JSON, only of the categories with OTHER_SITES among their locations; null when
+     * there are none.
+     */
+    private static String otherSitesIfChosen(AssessmentRequest r) {
+        Map<CxrInterpretationCategory, Set<AbnormalityLocation>> locations = CxrInterpretationJson
+                .locations(r.getCxrInterpretationSubOptions());
+        Map<CxrInterpretationCategory, String> otherSites = CxrInterpretationJson
+                .otherSites(r.getAbnormalityLocationOtherSites());
+        Map<CxrInterpretationCategory, String> kept = new EnumMap<>(CxrInterpretationCategory.class);
+        for (Map.Entry<CxrInterpretationCategory, String> entry : otherSites.entrySet()) {
+            Set<AbnormalityLocation> ofCategory = locations.get(entry.getKey());
+            boolean otherSitesChosen = ofCategory != null && ofCategory.contains(AbnormalityLocation.OTHER_SITES);
+            if (otherSitesChosen && !entry.getValue().isEmpty()) {
+                kept.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return CxrInterpretationJson.otherSitesText(kept);
+    }
+
+    /**
+     * 400 unless the CXR interpretation JSON text (with the locations of abnormality) and the "Other sites" text are
+     * well formed and hold only known codes (draft and submit).
+     */
+    private static void checkCxrInterpretationCodes(AssessmentRequest r) {
+        CxrInterpretationJson.categories(r.getCxrInterpretationCategories());
+        CxrInterpretationJson.subOptions(r.getCxrInterpretationSubOptions());
+        CxrInterpretationJson.locations(r.getCxrInterpretationSubOptions());
+        CxrInterpretationJson.otherSites(r.getAbnormalityLocationOtherSites());
+    }
+
+    /** The "Other findings" text, only when OTHER_FINDINGS is chosen. */
+    private static String otherFindingsIfChosen(AssessmentRequest r) {
+        Set<CxrInterpretationCategory> categories = CxrInterpretationJson.categories(r.getCxrInterpretationCategories());
+        if (!categories.contains(CxrInterpretationCategory.OTHER_FINDINGS)) {
+            return null;
+        }
+        return trimToNull(r.getCxrOtherFindings());
+    }
+
+    /** The "Other non-respiratory condition" text, only with that outcome. */
+    private static String otherNonRespiratoryIfChosen(AssessmentRequest r) {
+        if (r.getOutcome() != AssessmentOutcome.OTHER_NON_RESPIRATORY) {
+            return null;
+        }
+        return trimToNull(r.getOtherNonRespiratoryCondition());
     }
 
     private static String trimToNull(String value) {

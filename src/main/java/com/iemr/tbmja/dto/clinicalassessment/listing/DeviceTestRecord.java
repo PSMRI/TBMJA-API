@@ -50,4 +50,10 @@ public class DeviceTestRecord {
 	private String resultSummary;
 
 	private LocalDateTime resultAt;
+
+	/** who runs the test: a vendor (e.g. EMRLITE), GOVERNMENT, or none on older orders */
+	private String providerCode;
+
+	/** at least one document (image or report) is stored for this order */
+	private boolean hasDocument;
 }

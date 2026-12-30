@@ -47,4 +47,7 @@ public class CaseCountsResponse {
 	private long inReview;
 
 	private long completed;
+
+	/** referred to a higher centre (REFER_HC tab) */
+	private long referHc;
 }

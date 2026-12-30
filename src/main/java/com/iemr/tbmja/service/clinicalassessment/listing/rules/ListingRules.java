@@ -46,7 +46,7 @@ import com.iemr.tbmja.dto.clinicalassessment.listing.ListingDecision;
  * <li>A: X-ray ABNORMAL and NAAT NEGATIVE or NOT_DONE.</li>
  * <li>B: X-ray NOT_DONE, symptomatic or a risk factor, and NAAT NEGATIVE or NOT_DONE.</li>
  * <li>C: aged 3 to 14 in full years on {@code today}, whatever the tests.</li>
- * <li>D: X-ray INVALID (the AI could not read it) and NAAT NEGATIVE or NOT_DONE.</li>
+ * <li>D: a government-machine test is waiting for its result and has documents, whatever the other tests.</li>
  * <li>Otherwise not listed: RESULT_PENDING if an X-ray or NAAT result is awaited, else NOT_ELIGIBLE.</li>
  * </ul>
  */
@@ -76,8 +76,8 @@ public final class ListingRules {
 		if (isChild(evidence.getDateOfBirth(), today)) {
 			reasons.add(ListingReason.CHILD);
 		}
-		if (evidence.getXray() == XrayState.INVALID && naatNegativeOrNotDone) {
-			reasons.add(ListingReason.AI_INVALID_CXR);
+		if (evidence.isGovtTestAwaitingResult()) {
+			reasons.add(ListingReason.GOVT_TEST_AWAITING_RESULT);
 		}
 
 		if (!reasons.isEmpty()) {

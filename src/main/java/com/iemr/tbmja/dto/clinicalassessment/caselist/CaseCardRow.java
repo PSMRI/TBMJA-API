@@ -60,6 +60,7 @@ public class CaseCardRow {
 
 	private boolean reasonChild;
 
+	/** reason D: a government-machine test is waiting for its result and has documents (name kept from the old reason) */
 	private boolean reasonAiInvalidCxr;
 
 	private XrayState xrayState;

@@ -75,7 +75,10 @@ public class ClinicalAssessmentCase {
 	@Column(name = "ReasonChild", nullable = false)
 	private Boolean reasonChild = false;
 
-	/** Reason D: the X-ray AI could not read the X-ray ("AI Invalid Result"). */
+	/**
+	 * Reason D: a government-machine test is waiting for its result and has documents. The column name is kept from
+	 * the old reason (the X-ray AI could not read the X-ray).
+	 */
 	@Column(name = "ReasonAiInvalidCxr", nullable = false)
 	private Boolean reasonAiInvalidCxr = false;
 
@@ -121,6 +124,7 @@ public class ClinicalAssessmentCase {
 	@Column(name = "NewEvidenceAt")
 	private LocalDateTime newEvidenceAt;
 
+	/** when the doctor closed the case: completed, or referred to a higher centre (REFER_HC) */
 	@Column(name = "CompletedDate")
 	private LocalDateTime completedDate;
 

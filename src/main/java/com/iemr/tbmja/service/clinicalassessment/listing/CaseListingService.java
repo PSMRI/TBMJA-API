@@ -325,11 +325,13 @@ public class CaseListingService {
 		if (last.isEmpty()) {
 			return true;
 		}
-		// When did the last case end? A completed case: when it was completed. A withdrawn case: the time of the
-		// evidence it was withdrawn on.
+		// When did the last case end? A completed or referred (REFER_HC) case: when the doctor closed it. A withdrawn
+		// case: the time of the evidence it was withdrawn on.
 		ClinicalAssessmentCase lastCase = last.get();
 		LocalDateTime closedAt;
-		if (lastCase.getStatus() == CaseStatus.COMPLETED) {
+		boolean closedByDoctor = lastCase.getStatus() == CaseStatus.COMPLETED
+				|| lastCase.getStatus() == CaseStatus.REFER_HC;
+		if (closedByDoctor) {
 			closedAt = lastCase.getCompletedDate();
 		} else {
 			closedAt = lastCase.getEvidenceUpdatedAt();
@@ -373,7 +375,7 @@ public class CaseListingService {
 			reasonA = decision.getReasons().contains(ListingReason.ABNORMAL_CXR);
 			reasonB = decision.getReasons().contains(ListingReason.NO_CXR_HIGH_RISK);
 			reasonC = decision.getReasons().contains(ListingReason.CHILD);
-			reasonD = decision.getReasons().contains(ListingReason.AI_INVALID_CXR);
+			reasonD = decision.getReasons().contains(ListingReason.GOVT_TEST_AWAITING_RESULT);
 		}
 		Evidence e = evidence.getEvidence();
 
@@ -402,6 +404,6 @@ public class CaseListingService {
 		c.setReasonAbnormalCxr(reasons.contains(ListingReason.ABNORMAL_CXR));
 		c.setReasonNoCxrHighRisk(reasons.contains(ListingReason.NO_CXR_HIGH_RISK));
 		c.setReasonChild(reasons.contains(ListingReason.CHILD));
-		c.setReasonAiInvalidCxr(reasons.contains(ListingReason.AI_INVALID_CXR));
+		c.setReasonAiInvalidCxr(reasons.contains(ListingReason.GOVT_TEST_AWAITING_RESULT));
 	}
 }

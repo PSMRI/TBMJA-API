@@ -23,11 +23,15 @@ package com.iemr.tbmja.data.iemr;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.Set;
 
+import com.iemr.tbmja.data.converter.OutcomeSubConditionsConverter;
 import com.iemr.tbmja.data.enums.AssessmentOutcome;
 import com.iemr.tbmja.data.enums.CaseStatus;
+import com.iemr.tbmja.data.enums.OutcomeSubCondition;
 
 import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
@@ -100,9 +104,35 @@ public class ClinicalAssessment {
 	@Column(name = "ClinicalNotes")
 	private String clinicalNotes;
 
+	/** JSON array of category codes as sent, e.g. ["LUNG_OPACITIES","OTHER_FINDINGS"] (codes checked) */
+	@Column(name = "CxrInterpretationCategories")
+	private String cxrInterpretationCategories;
+
+	/** JSON object of category code to sub-option codes as sent, e.g. {"LUNG_OPACITIES":["CONSOLIDATION"]} */
+	@Column(name = "CxrInterpretationSubOptions")
+	private String cxrInterpretationSubOptions;
+
+	@Column(name = "CxrOtherFindings")
+	private String cxrOtherFindings;
+
+	@Column(name = "SeverityGrade")
+	private String severityGrade;
+
+	/** JSON object of category code to its "Other sites" text, e.g. {"CAVITARY_LESIONS":"Left hilum"} */
+	@Column(name = "AbnormalityLocationOtherSites")
+	private String abnormalityLocationOtherSites;
+
 	@Enumerated(EnumType.STRING)
 	@Column(name = "Outcome")
 	private AssessmentOutcome outcome;
+
+	/** saved as a JSON array of codes, e.g. ["EPTB_PLEURAL","EPTB_CNS"] */
+	@Convert(converter = OutcomeSubConditionsConverter.class)
+	@Column(name = "OutcomeSubConditions")
+	private Set<OutcomeSubCondition> outcomeSubConditions;
+
+	@Column(name = "OtherNonRespiratoryCondition")
+	private String otherNonRespiratoryCondition;
 
 	@Column(name = "AdviceNaat", nullable = false)
 	private Boolean adviceNaat = false;
@@ -115,6 +145,10 @@ public class ClinicalAssessment {
 
 	@Column(name = "AdviceOtherInvestigations", nullable = false)
 	private Boolean adviceOtherInvestigations = false;
+
+	/** the doctor chose "None" as advice (not the same as leaving the advice empty) */
+	@Column(name = "AdviceNone", nullable = false)
+	private Boolean adviceNone = false;
 
 	@Column(name = "OtherInvestigationDetails")
 	private String otherInvestigationDetails;
