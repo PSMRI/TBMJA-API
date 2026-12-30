@@ -40,6 +40,7 @@ class DashboardTally {
 	private long female;
 	private long transgender;
 	private long sexUnknown;
+	private long underThree;
 	private long children;
 	private long adults;
 	private long elderly;
@@ -57,6 +58,7 @@ class DashboardTally {
 		}
 
 		switch (person.getAge()) {
+			case UNDER_THREE -> underThree++;
 			case CHILD -> children++;
 			case ADULT -> adults++;
 			case ELDERLY -> elderly++;
@@ -87,6 +89,7 @@ class DashboardTally {
 				count(female, base == null ? null : base.female),
 				count(transgender, base == null ? null : base.transgender),
 				count(sexUnknown, base == null ? null : base.sexUnknown),
+				count(underThree, base == null ? null : base.underThree),
 				count(children, base == null ? null : base.children),
 				count(adults, base == null ? null : base.adults),
 				count(elderly, base == null ? null : base.elderly),

@@ -71,7 +71,7 @@ class EvidenceBuilderTest {
 
 	private static DeviceTestRecord device(String type, String status, int van, LocalDateTime orderedAt, String result,
 			LocalDateTime resultAt) {
-		return new DeviceTestRecord(100L, "ORD-" + orderedAt, type, status, van, orderedAt, result != null, result, resultAt);
+		return new DeviceTestRecord(100L, "ORD-" + orderedAt, type, status, van, orderedAt, result != null, result, resultAt, "EMRLITE", false);
 	}
 
 	@Test
@@ -228,13 +228,46 @@ class EvidenceBuilderTest {
 	}
 
 	@Test
-	void aiInvalidXrayIsKeptWhileTheAutomaticNewOrderWaits() {
-		BeneficiaryEvidence e = EvidenceBuilder.build(List.of(),
-				List.of(app(1, 409, DAY3, true, null, null, null, null, null)),
+	void newOrderAfterAnAiInvalidXrayIsPending() {
+		BeneficiaryEvidence e = EvidenceBuilder.build(List.of(), List.of(),
 				List.of(device("XRAY_CHEST", "CLOSED", 409, DAY1, "AI Invalid Result", DAY2),
-						device("XRAY_CHEST", "PENDING", 409, DAY2, null, null)), null);
-		assertEquals(XrayState.INVALID, e.getEvidence().getXray(), "neither the new order nor the app row hides it");
-		assertEquals(DAY2, e.getUpdatedAt(), "time of the invalid result");
+						device("XRAY_CHEST", "PENDING", 409, DAY3, null, null)), null);
+		assertEquals(XrayState.PENDING, e.getEvidence().getXray(), "the AI-invalid X-ray is no longer kept");
+	}
+
+	@Test
+	void aiInvalidXrayStillReadsAsInvalid() {
+		List<DeviceTestRecord> devices = List.of(device("XRAY_CHEST", "CLOSED", 409, DAY1, "AI Invalid Result", DAY2));
+		assertEquals(XrayState.INVALID, EvidenceBuilder.build(List.of(), List.of(), devices, null).getEvidence().getXray());
+	}
+
+	@Test
+	void govtTestWaitingForItsResultWithADocumentIsFlagged() {
+		assertTrue(EvidenceBuilder.hasGovtTestAwaitingResult(List.of(govt("XRAY_CHEST", "GOVERNMENT", "MANUAL_ENTRY", null, true))));
+		assertTrue(EvidenceBuilder.hasGovtTestAwaitingResult(List.of(govt("MTB", null, "MANUAL_ENTRY", null, true))),
+				"no provider counts as government");
+		assertTrue(EvidenceBuilder.hasGovtTestAwaitingResult(List.of(govt("MTB_PLUS", " ", "manual_entry", "  ", true))),
+				"empty provider and empty result summary");
+
+		BeneficiaryEvidence e = EvidenceBuilder.build(List.of(), List.of(),
+				List.of(govt("XRAY_CHEST", "GOVERNMENT", "MANUAL_ENTRY", null, true)), null);
+		assertTrue(e.getEvidence().isGovtTestAwaitingResult());
+		assertEquals(XrayState.PENDING, e.getEvidence().getXray(), "the X-ray state itself does not change");
+	}
+
+	@Test
+	void govtTestIsNotFlaggedWithAResultWithoutADocumentFromAVendorOrInAnotherStatus() {
+		assertFalse(EvidenceBuilder.hasGovtTestAwaitingResult(List.of(govt("XRAY_CHEST", "GOVERNMENT", "MANUAL_ENTRY", "Normal", true))));
+		assertFalse(EvidenceBuilder.hasGovtTestAwaitingResult(List.of(govt("XRAY_CHEST", "GOVERNMENT", "MANUAL_ENTRY", null, false))));
+		assertFalse(EvidenceBuilder.hasGovtTestAwaitingResult(List.of(govt("XRAY_CHEST", "EMRLITE", "MANUAL_ENTRY", null, true))));
+		assertFalse(EvidenceBuilder.hasGovtTestAwaitingResult(List.of(govt("XRAY_CHEST", "GOVERNMENT", "CLOSED", null, true))));
+		assertFalse(EvidenceBuilder.hasGovtTestAwaitingResult(List.of(govt("XRAY_CHEST", "GOVERNMENT", "PENDING", null, true))));
+		assertFalse(EvidenceBuilder.build(List.of(), List.of(), List.of(), null).getEvidence().isGovtTestAwaitingResult());
+	}
+
+	private static DeviceTestRecord govt(String type, String provider, String status, String result, boolean document) {
+		return new DeviceTestRecord(100L, "ORD-1", type, status, 409, DAY1, result != null, result,
+				result == null ? null : DAY2, provider, document);
 	}
 
 	@Test

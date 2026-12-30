@@ -137,6 +137,30 @@ class CaseListingJobTest {
 	}
 
 	@Test
+	void nightlyRunAlsoChecksGovtTestsAwaitingResultEachBeneficiaryOnce() {
+		childCheckDoneToday();
+		LocalDateTime watermark = NOW.minusMinutes(5);
+		states.put(LISTING_JOB_NAME, state(LISTING_JOB_NAME, watermark));
+		when(evidenceRepo.findChangedBeneficiaries(watermark.minusMinutes(10), NOW)).thenReturn(List.of(7L, 8L));
+		when(evidenceRepo.findGovtTestsAwaitingResult()).thenReturn(List.of(8L, 9L));
+
+		job.runLocked();
+
+		verify(listingService).process(eq(List.of(7L, 8L)), eq(NOW), anyCounts());
+		verify(listingService).process(eq(List.of(9L)), eq(NOW), anyCounts());
+	}
+
+	@Test
+	void fullRunDoesNotNeedTheGovtTestQuery() {
+		childCheckDoneToday();
+		when(evidenceRepo.findAllBeneficiaries()).thenReturn(List.of(1L));
+
+		job.runLocked();
+
+		verify(evidenceRepo, never()).findGovtTestsAwaitingResult();
+	}
+
+	@Test
 	void watermarkOlderThanTheChangeLogFallsBackToFullRun() {
 		childCheckDoneToday();
 		states.put(LISTING_JOB_NAME, state(LISTING_JOB_NAME, NOW.minusDays(40)));

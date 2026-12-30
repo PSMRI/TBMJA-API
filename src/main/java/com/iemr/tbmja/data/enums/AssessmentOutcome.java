@@ -21,7 +21,12 @@
  */
 package com.iemr.tbmja.data.enums;
 
-/** Outcome chosen by the doctor on the assessment form. */
+/**
+ * Outcome chosen by the doctor on the assessment form (single select). The first four are the old form's; the rest
+ * were added with the new form. Only INCONCLUSIVE and FURTHER_EVALUATION_REQUIRED send the case to Re-review.
+ */
 public enum AssessmentOutcome {
-	NORMAL, SUGGESTIVE_OF_TB, NOT_SUGGESTIVE_OF_TB, INCONCLUSIVE
+	NORMAL, SUGGESTIVE_OF_TB, NOT_SUGGESTIVE_OF_TB, INCONCLUSIVE,
+	NO_SIGNIFICANT_ABNORMALITY, PULMONARY_TB, EPTB, PULMONARY_AND_EPTB,
+	OTHER_RESPIRATORY, OTHER_NON_RESPIRATORY, FURTHER_EVALUATION_REQUIRED
 }

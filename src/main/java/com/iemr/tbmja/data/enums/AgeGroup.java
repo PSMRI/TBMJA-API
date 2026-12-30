@@ -21,7 +21,7 @@
  */
 package com.iemr.tbmja.data.enums;
 
-/** Age breakdown of the dashboard: children under 15, adults 15 to 59, elderly 60 and above. */
+/** Age breakdown of the dashboard: under 3, children 3 to 14, adults 15 to 59, elderly 60 and above. */
 public enum AgeGroup {
-	CHILD, ADULT, ELDERLY, UNKNOWN
+	UNDER_THREE, CHILD, ADULT, ELDERLY, UNKNOWN
 }

@@ -42,6 +42,11 @@ import com.iemr.tbmja.dto.clinicalassessment.dashboard.DashboardAssessmentRow;
 import com.iemr.tbmja.dto.clinicalassessment.dashboard.DashboardCaseRow;
 import com.iemr.tbmja.dto.clinicalassessment.dashboard.DashboardFilter;
 import com.iemr.tbmja.data.enums.AgeGroup;
+import com.iemr.tbmja.dto.clinicalassessment.dashboard.Indicator;
+import com.iemr.tbmja.dto.clinicalassessment.dashboard.OutcomeIndicator;
+import com.iemr.tbmja.dto.clinicalassessment.dashboard.SeverityGradeIndicator;
+import com.iemr.tbmja.dto.clinicalassessment.dashboard.CxrAbnormalityIndicator;
+import com.iemr.tbmja.data.enums.CxrInterpretationCategory;
 import com.iemr.tbmja.data.enums.AssessmentAdvice;
 import com.iemr.tbmja.data.enums.AssessmentOutcome;
 import com.iemr.tbmja.data.enums.CaseStatus;
@@ -78,7 +83,18 @@ class DashboardServiceTest {
 
 	private static DashboardAssessmentRow assessment(long caseID, int visitNo, AssessmentOutcome outcome,
 			boolean naat, boolean repeatCxr) {
-		return new DashboardAssessmentRow(caseID, visitNo, outcome, naat, repeatCxr, false, false);
+		return new DashboardAssessmentRow(caseID, visitNo, outcome, naat, repeatCxr, false, false, false, null, null);
+	}
+
+	/** A new-form assessment with its CXR categories (JSON text as saved) and severity grade. */
+	private static DashboardAssessmentRow xray(long caseID, int visitNo, AssessmentOutcome outcome, String categories,
+			String severityGrade) {
+		return new DashboardAssessmentRow(caseID, visitNo, outcome, false, false, false, false, false, categories,
+				severityGrade);
+	}
+
+	private static DashboardCaseRow person(long caseID, String gender, LocalDate dob) {
+		return row(caseID, CaseStatus.COMPLETED, null, IN_PERIOD, gender, dob, false);
 	}
 
 	@Test
@@ -121,12 +137,15 @@ class DashboardServiceTest {
 		assertEquals(1, r.getPendingReReview().getTotal().getN());
 		assertNull(r.getPendingInitial().getBreakdown().getPregnant(), "no pregnancy breakdown for pending");
 
-		// 6. Outcomes: the latest per case (case 1 is Suggestive, not Inconclusive).
-		assertEquals(1, outcome(r, AssessmentOutcome.SUGGESTIVE_OF_TB));
-		assertEquals(1, outcome(r, AssessmentOutcome.INCONCLUSIVE));
-		assertEquals(1, outcome(r, AssessmentOutcome.NORMAL));
-		assertEquals(0, outcome(r, AssessmentOutcome.NOT_SUGGESTIVE_OF_TB));
-		assertEquals(33.3, r.getOutcomes().get(1).getCases().getTotal().getPercent());
+		// CXR Assessment result (the old outcomes): the latest per case (case 1 is Suggestive, not Inconclusive).
+		assertEquals(1, oldResult(r, AssessmentOutcome.SUGGESTIVE_OF_TB));
+		assertEquals(1, oldResult(r, AssessmentOutcome.INCONCLUSIVE));
+		assertEquals(1, oldResult(r, AssessmentOutcome.NORMAL));
+		assertEquals(0, oldResult(r, AssessmentOutcome.NOT_SUGGESTIVE_OF_TB));
+		assertEquals(33.3, r.getCxrAssessmentResults().get(1).getCases().getTotal().getPercent());
+		// 6. The outcome indicator shows only the 7 new outcomes, and none was given here.
+		assertEquals(DashboardService.NEW_OUTCOMES.size(), r.getOutcomes().size());
+		assertEquals(0, newOutcome(r, AssessmentOutcome.PULMONARY_TB));
 
 		// 8. Advice from any assessment of the period: NAAT (case 1), repeat X-ray (case 3).
 		assertEquals(2, r.getAnyAdvice().getTotal().getN());
@@ -135,8 +154,142 @@ class DashboardServiceTest {
 		assertEquals(1, r.getAdvice().get(AssessmentAdvice.REPEAT_CXR.ordinal()).getCases().getTotal().getN());
 	}
 
-	private static long outcome(DashboardResponse r, AssessmentOutcome outcome) {
-		return r.getOutcomes().get(outcome.ordinal()).getCases().getTotal().getN();
+	private static long oldResult(DashboardResponse r, AssessmentOutcome outcome) {
+		OutcomeIndicator indicator = r.getCxrAssessmentResults().get(DashboardService.OLD_OUTCOMES.indexOf(outcome));
+		assertEquals(outcome, indicator.getOutcome());
+		return indicator.getCases().getTotal().getN();
+	}
+
+	private static long newOutcome(DashboardResponse r, AssessmentOutcome outcome) {
+		OutcomeIndicator indicator = r.getOutcomes().get(DashboardService.NEW_OUTCOMES.indexOf(outcome));
+		assertEquals(outcome, indicator.getOutcome());
+		return indicator.getCases().getTotal().getN();
+	}
+
+	private static Indicator abnormality(DashboardResponse r, CxrInterpretationCategory category) {
+		CxrAbnormalityIndicator indicator = r.getCxrAbnormalities().get(category.ordinal());
+		assertEquals(category, indicator.getCategory());
+		return indicator.getCases();
+	}
+
+	@Test
+	void newOutcomesComeFromTheLatestAssessmentWithOneAndOldOnesHaveTheirOwnIndicator() {
+		when(repo.findCases(any())).thenReturn(List.of(person(1, "Female", LocalDate.of(1990, 1, 1)),
+				person(2, "Male", LocalDate.of(1990, 1, 1))));
+		when(repo.findSubmittedAssessments(any())).thenReturn(List.of(
+				// case 1: Pulmonary TB, then a CXR Assessment (old form) that must not hide it
+				assessment(1, 1, AssessmentOutcome.PULMONARY_TB, false, false),
+				assessment(1, 2, AssessmentOutcome.SUGGESTIVE_OF_TB, false, false),
+				// case 2: EPTB, then Further evaluation: the latest new outcome counts
+				assessment(2, 1, AssessmentOutcome.EPTB, false, false),
+				assessment(2, 2, AssessmentOutcome.FURTHER_EVALUATION_REQUIRED, false, false)));
+
+		DashboardResponse r = service.dashboard(DOCTOR, new DashboardRequest(FROM, TO, null, null));
+
+		assertEquals(1, newOutcome(r, AssessmentOutcome.PULMONARY_TB));
+		assertEquals(1, newOutcome(r, AssessmentOutcome.FURTHER_EVALUATION_REQUIRED));
+		assertEquals(0, newOutcome(r, AssessmentOutcome.EPTB));
+		assertEquals(50.0, r.getOutcomes().get(1).getCases().getTotal().getPercent(), "out of cases with a new outcome");
+		assertNull(r.getOutcomes().get(1).getCases().getBreakdown().getPregnant(), "sex and age only");
+		assertEquals(1, oldResult(r, AssessmentOutcome.SUGGESTIVE_OF_TB));
+		assertEquals(100.0, r.getCxrAssessmentResults().get(1).getCases().getTotal().getPercent());
+		assertEquals(2, r.getAssessed().getTotal().getN());
+	}
+
+	@Test
+	void xrayAbnormalitiesCountEachCaseOncePerCategoryFromItsLatestAssessmentWithCategories() {
+		when(repo.findCases(any())).thenReturn(List.of(person(1, "Female", LocalDate.of(1990, 1, 1)),
+				person(2, "Male", LocalDate.of(2020, 1, 1)), person(3, "Male", LocalDate.of(1990, 1, 1))));
+		when(repo.findSubmittedAssessments(any())).thenReturn(List.of(
+				// case 1: first Lung opacities, then the re-review chose Cavitary lesions: only the latest counts
+				xray(1, 1, AssessmentOutcome.FURTHER_EVALUATION_REQUIRED, "[\"LUNG_OPACITIES\"]", null),
+				xray(1, 2, AssessmentOutcome.PULMONARY_TB, "[\"CAVITARY_LESIONS\",\"PRESUMPTIVE_LUNG_CANCER\"]", null),
+				// case 1 again: a later CXR Assessment without categories does not hide them
+				assessment(1, 3, AssessmentOutcome.NORMAL, false, false),
+				// case 2 (a child of 6): Cavitary lesions and Other findings
+				xray(2, 1, AssessmentOutcome.EPTB, "[\"CAVITARY_LESIONS\",\"OTHER_FINDINGS\"]", null),
+				// case 3: unreadable text (old test data) is skipped, not an error
+				xray(3, 1, AssessmentOutcome.EPTB, "not json", null)));
+
+		DashboardResponse r = service.dashboard(DOCTOR, new DashboardRequest(FROM, TO, null, null));
+
+		assertEquals(CxrInterpretationCategory.values().length, r.getCxrAbnormalities().size());
+		assertEquals(0, abnormality(r, CxrInterpretationCategory.LUNG_OPACITIES).getTotal().getN());
+		Indicator cavitary = abnormality(r, CxrInterpretationCategory.CAVITARY_LESIONS);
+		assertEquals(2, cavitary.getTotal().getN());
+		assertEquals(100.0, cavitary.getTotal().getPercent(), "out of the 2 cases with categories");
+		assertEquals(1, cavitary.getBreakdown().getChildren().getN());
+		assertEquals(1, cavitary.getBreakdown().getFemale().getN());
+		assertNull(cavitary.getBreakdown().getPregnant());
+		assertEquals(1, abnormality(r, CxrInterpretationCategory.PRESUMPTIVE_LUNG_CANCER).getTotal().getN(),
+				"presumptive lung cancer has its own row");
+		assertEquals(1, abnormality(r, CxrInterpretationCategory.OTHER_FINDINGS).getTotal().getN());
+		assertEquals(50.0, abnormality(r, CxrInterpretationCategory.OTHER_FINDINGS).getTotal().getPercent());
+	}
+
+	@Test
+	void severityGradesAsEnteredIgnoringCapitalsAndSpacesMostCasesFirst() {
+		when(repo.findCases(any())).thenReturn(List.of(person(1, "Female", LocalDate.of(1990, 1, 1)),
+				person(2, "Male", LocalDate.of(1990, 1, 1)), person(3, "Male", LocalDate.of(1950, 1, 1)),
+				person(4, "Male", LocalDate.of(1990, 1, 1))));
+		when(repo.findSubmittedAssessments(any())).thenReturn(List.of(
+				xray(1, 1, AssessmentOutcome.PULMONARY_TB, null, "Moderate"),
+				xray(2, 1, AssessmentOutcome.PULMONARY_TB, null, " moderate "),
+				xray(3, 1, AssessmentOutcome.PULMONARY_TB, null, "Mild  to moderate"),
+				// case 4: a blank grade is not counted; its earlier grade is
+				xray(4, 1, AssessmentOutcome.PULMONARY_TB, null, "Severe"),
+				xray(4, 2, AssessmentOutcome.PULMONARY_TB, null, " ")));
+
+		DashboardResponse r = service.dashboard(DOCTOR, new DashboardRequest(FROM, TO, null, null));
+
+		List<SeverityGradeIndicator> grades = r.getSeverityGrades();
+		assertEquals(3, grades.size());
+		assertEquals("Moderate", grades.get(0).getGrade(), "shown as first entered");
+		assertEquals(2, grades.get(0).getCases().getTotal().getN());
+		assertEquals(50.0, grades.get(0).getCases().getTotal().getPercent(), "out of the 4 cases with a grade");
+		assertEquals("Mild to moderate", grades.get(1).getGrade(), "then by grade");
+		assertEquals(1, grades.get(1).getCases().getBreakdown().getElderly().getN());
+		assertEquals("Severe", grades.get(2).getGrade());
+	}
+
+	@Test
+	void adviceNoneHasItsRowButIsNotAnAdvice() {
+		when(repo.findCases(any())).thenReturn(List.of(person(1, "Female", LocalDate.of(1990, 1, 1)),
+				person(2, "Male", LocalDate.of(1990, 1, 1))));
+		when(repo.findSubmittedAssessments(any())).thenReturn(List.of(
+				new DashboardAssessmentRow(1L, 1, AssessmentOutcome.PULMONARY_TB, false, false, false, false, true,
+						null, null),
+				assessment(2, 1, AssessmentOutcome.EPTB, true, false)));
+
+		DashboardResponse r = service.dashboard(DOCTOR, new DashboardRequest(FROM, TO, null, null));
+
+		assertEquals(1, r.getAdvice().get(AssessmentAdvice.NONE.ordinal()).getCases().getTotal().getN());
+		assertEquals(AssessmentAdvice.NONE, r.getAdvice().get(AssessmentAdvice.NONE.ordinal()).getAdvice());
+		assertEquals(1, r.getAnyAdvice().getTotal().getN(), "only case 2 got an advice");
+	}
+
+	@Test
+	void anAssessmentWithoutOutcomeIsAssessedButInNoOutcomeIndicator() {
+		when(repo.findCases(any())).thenReturn(List.of(person(1, "Female", LocalDate.of(1990, 1, 1))));
+		// an inadequate X-ray is submitted without an outcome
+		when(repo.findSubmittedAssessments(any())).thenReturn(List.of(assessment(1, 1, null, false, false)));
+
+		DashboardResponse r = service.dashboard(DOCTOR, new DashboardRequest(FROM, TO, null, null));
+
+		assertEquals(1, r.getAssessed().getTotal().getN());
+		assertEquals(0, newOutcome(r, AssessmentOutcome.PULMONARY_TB));
+		assertEquals(0, oldResult(r, AssessmentOutcome.INCONCLUSIVE));
+	}
+
+	@Test
+	void underThreeHasItsOwnAgeGroup() {
+		when(repo.findCases(any())).thenReturn(List.of(person(1, "Female", LocalDate.of(2025, 1, 1)),
+				person(2, "Male", LocalDate.of(2020, 1, 1))));
+
+		DashboardResponse r = service.dashboard(DOCTOR, new DashboardRequest(FROM, TO, null, null));
+
+		assertEquals(1, r.getReferred().getBreakdown().getUnderThree().getN());
+		assertEquals(1, r.getReferred().getBreakdown().getChildren().getN());
 	}
 
 	@Test
@@ -193,6 +346,8 @@ class DashboardServiceTest {
 		assertEquals(SexGroup.TRANSGENDER, DashboardService.sexGroup("Transgender"));
 		assertEquals(SexGroup.UNKNOWN, DashboardService.sexGroup("Not stated"));
 		LocalDate day = LocalDate.of(2026, 11, 10);
+		assertEquals(AgeGroup.UNDER_THREE, DashboardService.ageGroup(LocalDate.of(2023, 11, 11), day), "2 years old");
+		assertEquals(AgeGroup.CHILD, DashboardService.ageGroup(LocalDate.of(2023, 11, 10), day), "3 today");
 		assertEquals(AgeGroup.CHILD, DashboardService.ageGroup(LocalDate.of(2011, 11, 11), day), "14 years old");
 		assertEquals(AgeGroup.ADULT, DashboardService.ageGroup(LocalDate.of(2011, 11, 10), day), "15 today");
 		assertEquals(AgeGroup.ELDERLY, DashboardService.ageGroup(LocalDate.of(1966, 11, 10), day), "60 today");

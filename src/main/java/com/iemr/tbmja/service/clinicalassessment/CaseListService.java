@@ -93,12 +93,13 @@ public class CaseListService {
 	public CaseCountsResponse counts(Integer userID, Integer vanID, Boolean aiInvalidCxr) {
 		List<Integer> camps = doctorAccessService.allowedCampIDs(userID, vanID);
 		if (camps.isEmpty()) {
-			return new CaseCountsResponse(0, 0, 0, 0, 0, 0, 0);
+			return new CaseCountsResponse(0, 0, 0, 0, 0, 0, 0, 0);
 		}
 		CaseCountsRow row = caseListRepo.countCases(camps, aiInvalidCxr);
 		long pending = row.getPendingInitial() + row.getPendingReReview();
-		return new CaseCountsResponse(pending + row.getCompleted(), pending, row.getPendingInitial(),
-				row.getPendingReReview(), row.getReReviewWithNewEvidence(), row.getInReview(), row.getCompleted());
+		long total = pending + row.getCompleted() + row.getReferHc();
+		return new CaseCountsResponse(total, pending, row.getPendingInitial(), row.getPendingReReview(),
+				row.getReReviewWithNewEvidence(), row.getInReview(), row.getCompleted(), row.getReferHc());
 	}
 
 	/** One page of case cards for all the caller's camps, or one of them. */
@@ -128,12 +129,12 @@ public class CaseListService {
 		return new CaseListResponse(cards, page, size, total);
 	}
 
-	/** The sort asked for; otherwise oldest first for Pending and newest first for Completed. */
+	/** The sort asked for; otherwise oldest first for Pending and newest first for Completed and REFER_HC. */
 	private static CaseSort sortOrDefault(CaseListRequest request) {
 		if (request.getSort() != null) {
 			return request.getSort();
 		}
-		if (request.getTab() == CaseTab.COMPLETED) {
+		if (request.getTab() == CaseTab.COMPLETED || request.getTab() == CaseTab.REFER_HC) {
 			return CaseSort.DATE_LISTED_NEWEST;
 		}
 		return CaseSort.DATE_LISTED_OLDEST;
@@ -178,7 +179,7 @@ public class CaseListService {
 			reasons.add(ListingReason.CHILD);
 		}
 		if (row.isReasonAiInvalidCxr()) {
-			reasons.add(ListingReason.AI_INVALID_CXR);
+			reasons.add(ListingReason.GOVT_TEST_AWAITING_RESULT);
 		}
 
 		Long daysWaiting = daysWaiting(row, reReview, today);

@@ -99,23 +99,23 @@ class CaseListServiceTest {
 
 	@Test
 	void countsAddUpTabs() {
-		when(repo.countCases(List.of(409, 410), null)).thenReturn(new CaseCountsRow(38, 3, 2, 1, 8));
+		when(repo.countCases(List.of(409, 410), null)).thenReturn(new CaseCountsRow(38, 3, 2, 1, 8, 4));
 
-		assertEquals(new CaseCountsResponse(49, 41, 38, 3, 2, 1, 8), service.counts(DOCTOR, null, null));
+		assertEquals(new CaseCountsResponse(53, 41, 38, 3, 2, 1, 8, 4), service.counts(DOCTOR, null, null));
 	}
 
 	@Test
 	void countsPassTheTabFilterToTheQuery() {
-		when(repo.countCases(List.of(409, 410), false)).thenReturn(new CaseCountsRow(30, 2, 1, 0, 6));
+		when(repo.countCases(List.of(409, 410), false)).thenReturn(new CaseCountsRow(30, 2, 1, 0, 6, 0));
 
-		assertEquals(new CaseCountsResponse(38, 32, 30, 2, 1, 0, 6), service.counts(DOCTOR, null, false));
+		assertEquals(new CaseCountsResponse(38, 32, 30, 2, 1, 0, 6, 0), service.counts(DOCTOR, null, false));
 	}
 
 	@Test
 	void scenario44_noCampsGivesZeroWithoutQuery() {
 		when(access.allowedCampIDs(DOCTOR, null)).thenReturn(List.of());
 
-		assertEquals(new CaseCountsResponse(0, 0, 0, 0, 0, 0, 0), service.counts(DOCTOR, null, null));
+		assertEquals(new CaseCountsResponse(0, 0, 0, 0, 0, 0, 0, 0), service.counts(DOCTOR, null, null));
 		CaseListResponse page = service.list(DOCTOR, request(CaseTab.PENDING, null, null, null, null, null), TODAY);
 		assertTrue(page.getCases().isEmpty());
 		verifyNoInteractions(repo);
@@ -160,6 +160,18 @@ class CaseListServiceTest {
 		assertEquals(2, filter.getValue().getPage());
 		assertEquals(50, filter.getValue().getSize());
 		verify(repo, never()).findPage(any());
+	}
+
+	@Test
+	void referHcTabIsPassedOnAndDefaultsToNewestFirst() {
+		when(repo.countPage(any())).thenReturn(0L);
+
+		service.list(DOCTOR, request(CaseTab.REFER_HC, null, null, null, 0, 20), TODAY);
+
+		ArgumentCaptor<CaseListFilter> filter = ArgumentCaptor.forClass(CaseListFilter.class);
+		verify(repo).countPage(filter.capture());
+		assertEquals(CaseTab.REFER_HC, filter.getValue().getTab());
+		assertEquals(CaseSort.DATE_LISTED_NEWEST, filter.getValue().getSort());
 	}
 
 	@Test

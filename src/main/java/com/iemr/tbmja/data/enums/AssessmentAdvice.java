@@ -21,7 +21,10 @@
  */
 package com.iemr.tbmja.data.enums;
 
-/** "Recommended Advice" on the assessment form, for an inconclusive outcome (PRD 1). Several may be ticked. */
+/**
+ * "Recommended Advice" on the assessment form (PRD 1). Several may be ticked, except NONE, which on submit cannot be
+ * combined with any other advice.
+ */
 public enum AssessmentAdvice {
-	NAAT, REPEAT_CXR, REFER_HIGHER_CENTRE, OTHER_INVESTIGATIONS
+	NAAT, REPEAT_CXR, REFER_HIGHER_CENTRE, OTHER_INVESTIGATIONS, NONE
 }

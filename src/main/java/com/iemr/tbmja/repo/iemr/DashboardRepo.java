@@ -109,7 +109,8 @@ public class DashboardRepo {
 	public List<DashboardAssessmentRow> findSubmittedAssessments(DashboardFilter filter) {
 		return jdbc.query("""
 				SELECT ca.CaseID, ca.VisitNo, ca.Outcome, ca.AdviceNaat, ca.AdviceRepeatCxr,
-				       ca.AdviceReferHigherCentre, ca.AdviceOtherInvestigations
+				       ca.AdviceReferHigherCentre, ca.AdviceOtherInvestigations, ca.AdviceNone,
+				       ca.CxrInterpretationCategories, ca.SeverityGrade
 				  FROM t_clinical_assessment ca
 				  JOIN t_clinical_assessment_case c ON c.CaseID = ca.CaseID
 				 WHERE c.VanID IN (:camps) AND c.Deleted = false AND c.Status <> 'WITHDRAWN'
@@ -118,7 +119,8 @@ public class DashboardRepo {
 				""", params(filter), (rs, i) -> new DashboardAssessmentRow(rs.getLong("CaseID"),
 				rs.getInt("VisitNo"), outcome(rs.getString("Outcome")), rs.getBoolean("AdviceNaat"),
 				rs.getBoolean("AdviceRepeatCxr"), rs.getBoolean("AdviceReferHigherCentre"),
-				rs.getBoolean("AdviceOtherInvestigations")));
+				rs.getBoolean("AdviceOtherInvestigations"), rs.getBoolean("AdviceNone"),
+				rs.getString("CxrInterpretationCategories"), rs.getString("SeverityGrade")));
 	}
 
 	/** The villages of the beneficiaries listed in the camps, by name, for the village filter. */

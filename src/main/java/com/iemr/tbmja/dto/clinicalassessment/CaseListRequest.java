@@ -42,11 +42,11 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 public class CaseListRequest {
 
-	/** PENDING or COMPLETED */
-	@NotNull(message = "tab is required (PENDING or COMPLETED).")
+	/** PENDING, COMPLETED or REFER_HC (referred to a higher centre) */
+	@NotNull(message = "tab is required (PENDING, COMPLETED or REFER_HC).")
 	private CaseTab tab;
 
-	/** Pending only: INITIAL, RE_REVIEW, or null for both; ignored for COMPLETED */
+	/** Pending only: INITIAL, RE_REVIEW, or null for both; ignored for COMPLETED and REFER_HC */
 	private CaseType type;
 
 	/** null: oldest first for Pending, newest first for Completed */
@@ -56,8 +56,9 @@ public class CaseListRequest {
 	private Integer vanID;
 
 	/**
-	 * true: only cases listed because the X-ray AI result is invalid (reason D); false: only cases listed for the other
-	 * rules (A, B or C); null: all. A child with an invalid X-ray AI result is in both.
+	 * true: only cases listed because a government-machine test is waiting for its result and has documents (reason
+	 * D; the name is kept from the old AI-invalid reason); false: only cases listed for the other rules (A, B or C);
+	 * null: all. A child with reason D is in both.
 	 */
 	private Boolean aiInvalidCxr;
 

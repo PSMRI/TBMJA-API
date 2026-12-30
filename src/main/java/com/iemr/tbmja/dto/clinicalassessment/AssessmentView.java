@@ -24,10 +24,12 @@ package com.iemr.tbmja.dto.clinicalassessment;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Set;
 
 import com.iemr.tbmja.data.enums.AssessmentOutcome;
 import com.iemr.tbmja.data.enums.CaseStatus;
 import com.iemr.tbmja.data.enums.ListingReason;
+import com.iemr.tbmja.data.enums.OutcomeSubCondition;
 import com.iemr.tbmja.dto.clinicalassessment.annotation.AnnotationVersionResponse;
 
 import lombok.AllArgsConstructor;
@@ -72,7 +74,24 @@ public class AssessmentView {
 
 	private String clinicalNotes;
 
+	/** JSON text as sent, e.g. "[\"LUNG_OPACITIES\"]" */
+	private String cxrInterpretationCategories;
+
+	/** JSON text as sent, e.g. "{\"LUNG_OPACITIES\":[\"CONSOLIDATION\"]}" */
+	private String cxrInterpretationSubOptions;
+
+	private String cxrOtherFindings;
+
+	private String severityGrade;
+
+	/** JSON text as saved, e.g. "{\"CAVITARY_LESIONS\":\"Left hilum\"}" */
+	private String abnormalityLocationOtherSites;
+
 	private AssessmentOutcome outcome;
+
+	private Set<OutcomeSubCondition> outcomeSubConditions;
+
+	private String otherNonRespiratoryCondition;
 
 	private boolean adviceNaat;
 
@@ -81,6 +100,8 @@ public class AssessmentView {
 	private boolean adviceReferHigherCentre;
 
 	private boolean adviceOtherInvestigations;
+
+	private boolean adviceNone;
 
 	private String otherInvestigationDetails;
 

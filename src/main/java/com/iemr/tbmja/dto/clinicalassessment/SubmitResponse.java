@@ -50,7 +50,7 @@ public class SubmitResponse {
 	/** the chest X-ray order the doctor read, as sent; null when none was sent */
 	private String xrayExternalOrderID;
 
-	/** the case's new status: COMPLETED or PENDING_RE_REVIEW */
+	/** the case's new status: COMPLETED, REFER_HC or PENDING_RE_REVIEW */
 	private CaseStatus status;
 
 	/** tests asked of the camp by this submit (empty when none) */
