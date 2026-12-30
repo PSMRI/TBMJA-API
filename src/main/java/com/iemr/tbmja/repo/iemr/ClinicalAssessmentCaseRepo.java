@@ -126,15 +126,15 @@ public interface ClinicalAssessmentCaseRepo extends JpaRepository<ClinicalAssess
 			@Param("timeoutMinutes") int timeoutMinutes, @Param("by") String by);
 
 	/**
-	 * Ends the caller's review after a submit: the new status and outcome, the Re-review start or completion
-	 * date, no new evidence pending, and the lock cleared.
+	 * Ends the caller's review after a submit: the new status and outcome, the Re-review start or the date the case
+	 * was closed (completed or referred to a higher centre), no new evidence pending, and the lock cleared.
 	 */
 	@Modifying(clearAutomatically = true)
 	@Query(value = """
 			UPDATE t_clinical_assessment_case c
 			   SET c.Status = :status, c.Outcome = :outcome,
 			       c.ReReviewSince = IF(:status = 'PENDING_RE_REVIEW', NOW(), c.ReReviewSince),
-			       c.CompletedDate = IF(:status = 'COMPLETED', NOW(), c.CompletedDate),
+			       c.CompletedDate = IF(:status IN ('COMPLETED', 'REFER_HC'), NOW(), c.CompletedDate),
 			       c.NewEvidenceAt = NULL, c.StatusBeforeReview = NULL, c.LockedBy = NULL, c.LockedAt = NULL,
 			       c.ModifiedBy = :by
 			 WHERE c.CaseID = :caseID AND c.Status = 'IN_REVIEW' AND c.LockedBy = :userID

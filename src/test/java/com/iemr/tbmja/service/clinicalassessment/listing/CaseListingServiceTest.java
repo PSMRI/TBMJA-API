@@ -214,6 +214,27 @@ class CaseListingServiceTest {
 	}
 
 	@Test
+	void referredCaseIsNotReopenedByEvidenceFromBeforeTheReferral() {
+		ClinicalAssessmentCase referred = existing(CaseStatus.REFER_HC);
+		// the last nightly run saw older evidence; the new record came before the doctor referred the case
+		referred.setEvidenceUpdatedAt(RECORD_AT.minusDays(2));
+		referred.setCompletedDate(NOW.minusHours(1));
+		when(caseRepo.findFirstByBenRegIDAndDeletedFalseOrderByCaseIDDesc(BEN)).thenReturn(Optional.of(referred));
+
+		assertEquals(ListingChange.NONE, service.apply(BEN, evidence(XrayState.ABNORMAL, NaatState.NEGATIVE), NOW));
+		verify(caseRepo, never()).save(any());
+	}
+
+	@Test
+	void newRecordsAfterAReferralOpenANewCase() {
+		ClinicalAssessmentCase referred = existing(CaseStatus.REFER_HC);
+		referred.setCompletedDate(NOW.minusDays(3));
+		when(caseRepo.findFirstByBenRegIDAndDeletedFalseOrderByCaseIDDesc(BEN)).thenReturn(Optional.of(referred));
+
+		assertEquals(ListingChange.LISTED, service.apply(BEN, evidence(XrayState.ABNORMAL, NaatState.NEGATIVE), NOW));
+	}
+
+	@Test
 	void withdrawnCaseReopensOnlyOnNewerRecords() {
 		ClinicalAssessmentCase withdrawn = existing(CaseStatus.WITHDRAWN);
 		when(caseRepo.findFirstByBenRegIDAndDeletedFalseOrderByCaseIDDesc(BEN)).thenReturn(Optional.of(withdrawn));

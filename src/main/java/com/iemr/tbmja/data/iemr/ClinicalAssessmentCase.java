@@ -124,6 +124,7 @@ public class ClinicalAssessmentCase {
 	@Column(name = "NewEvidenceAt")
 	private LocalDateTime newEvidenceAt;
 
+	/** when the doctor closed the case: completed, or referred to a higher centre (REFER_HC) */
 	@Column(name = "CompletedDate")
 	private LocalDateTime completedDate;
 

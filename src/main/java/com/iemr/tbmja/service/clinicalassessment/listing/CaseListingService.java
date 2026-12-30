@@ -325,11 +325,13 @@ public class CaseListingService {
 		if (last.isEmpty()) {
 			return true;
 		}
-		// When did the last case end? A completed case: when it was completed. A withdrawn case: the time of the
-		// evidence it was withdrawn on.
+		// When did the last case end? A completed or referred (REFER_HC) case: when the doctor closed it. A withdrawn
+		// case: the time of the evidence it was withdrawn on.
 		ClinicalAssessmentCase lastCase = last.get();
 		LocalDateTime closedAt;
-		if (lastCase.getStatus() == CaseStatus.COMPLETED) {
+		boolean closedByDoctor = lastCase.getStatus() == CaseStatus.COMPLETED
+				|| lastCase.getStatus() == CaseStatus.REFER_HC;
+		if (closedByDoctor) {
 			closedAt = lastCase.getCompletedDate();
 		} else {
 			closedAt = lastCase.getEvidenceUpdatedAt();

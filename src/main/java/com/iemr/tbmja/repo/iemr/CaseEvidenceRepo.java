@@ -199,8 +199,10 @@ public class CaseEvidenceRepo {
 
 	/**
 	 * Beneficiaries with a government-machine test waiting for its result that already has documents (listing rule
-	 * D), whose case does not have rule D yet. A document does not write to the change log, so when the documents
-	 * reach this server after their order, the nightly run would not check the beneficiary again; this finds them.
+	 * D), without an open case that has rule D already. A document does not write to the change log, so when the
+	 * documents reach this server after their order, the nightly run would not check the beneficiary again; this
+	 * finds them. A closed rule D case (completed, referred or withdrawn) does not hide a later test: whether it is a
+	 * new episode is decided when the beneficiary is checked.
 	 * Starts from the open MANUAL_ENTRY orders (index idx_dorder_type_status_created), a small set.
 	 */
 	public List<Long> findGovtTestsAwaitingResult() {
@@ -222,7 +224,8 @@ public class CaseEvidenceRepo {
 				                WHERE d.external_order_id = o.external_order_id
 				                  AND (d.deleted IS NULL OR d.deleted = 0))
 				   AND NOT EXISTS (SELECT 1 FROM t_clinical_assessment_case c
-				                    WHERE c.BenRegID = rm.BenRegId AND c.Deleted = 0 AND c.ReasonAiInvalidCxr = 1)
+				                    WHERE c.BenRegID = rm.BenRegId AND c.Deleted = 0 AND c.ReasonAiInvalidCxr = 1
+				                      AND c.Status IN ('PENDING_INITIAL', 'PENDING_RE_REVIEW', 'IN_REVIEW'))
 				""", Map.of(), Long.class);
 	}
 
