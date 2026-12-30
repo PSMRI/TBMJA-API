@@ -50,6 +50,17 @@ public class Filters {
 
     /** Camps matching {@link #campStatus}; null = no camp limit, empty = nothing matches. */
     public List<CampWindow> campWindows = null;
+    /**
+     * The day {@link #campWindows}' statuses were derived on (CampService.statusDay of the camp rows' run), set when
+     * the camps came from db_reporting and are too many for one parameter set each (CampService.MAX_CAMP_WINDOWS):
+     * the queries then match the camps in SQL (Reporting.campMatch). "" = the windows are parameters.
+     */
+    public String campStatusDay = "";
+    /**
+     * The filters {@link #campWindows} were picked with (area, user states, team, dates), kept apart: a copy of these
+     * filters may widen its own dates or team (e.g. the beneficiary list drops the dates) but keeps the same camps.
+     */
+    public Filters campScope = null;
     /** True when from/to were filled with the default range (not sent by the caller). */
     public boolean defaultDates = false;
 
@@ -123,6 +134,8 @@ public class Filters {
         f.campStatus = campStatus;
         f.dateBasis = dateBasis;
         f.campWindows = campWindows == null ? null : new ArrayList<>(campWindows);
+        f.campStatusDay = campStatusDay;
+        f.campScope = campScope;
         f.defaultDates = defaultDates;
         f.denyGeo = denyGeo;
         f.scopeStates = scopeStates == null ? null : new ArrayList<>(scopeStates);
@@ -155,7 +168,7 @@ public class Filters {
                 denyGeo ? "1" : "0",
                 scopeStates == null ? "" : String.join(",", scopeStates.stream().map(String::valueOf).toList()),
                 scopeTeams == null ? "" : "t" + String.join(",", scopeTeams.stream().map(String::valueOf).toList()),
-                campWindows == null ? "" : "c" + campStatus + ":" + campWindows.hashCode())
+                campWindows == null ? "" : "c" + campStatus + ":" + campWindows.hashCode() + ":" + campStatusDay)
                 + (dateBasis.isEmpty() ? "" : "|b:" + dateBasis);
     }
 

@@ -359,6 +359,11 @@ class ReportingEtlTest {
             assertFalse(s.sql().contains("CREATE TABLE IF NOT EXISTS"), s.name());
         }
         assertTrue(steps.stream().anyMatch(s -> s.name().startsWith("tbmja_stg_gap")), "follow-up flags are staged");
+        // the pregnancy register is keyed by the AMRIT BeneficiaryID: it is mapped to the BenRegId, active rows only
+        String register = steps.stream().filter(s -> s.name().equals("tbmja_stg_pregnant.register")).findFirst().orElseThrow().sql();
+        assertTrue(register.contains("SELECT DISTINCT rm.BenRegId"), register);
+        assertTrue(register.contains(".m_beneficiaryregidmapping rm ON rm.BeneficiaryID = p.ben_id"), register);
+        assertTrue(register.contains("p.is_active = 1"), register);
         List<ReportingEtlSql.Step> limited = ReportingEtlSql.build(I, D, R, FakeDb.stopTb());
         assertEquals(steps.size(), limited.size());
     }

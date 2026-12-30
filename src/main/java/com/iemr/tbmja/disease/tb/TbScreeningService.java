@@ -241,7 +241,9 @@ public class TbScreeningService {
         return tpl("""
                 (
                     EXISTS (
-                      SELECT 1 FROM ${I}.t_pregnant_woman_register p WHERE p.ben_id = ${benCol}
+                      SELECT 1 FROM ${I}.t_pregnant_woman_register p
+                      INNER JOIN ${D}.m_beneficiaryregidmapping rm ON rm.BeneficiaryID = p.ben_id
+                      WHERE rm.BenRegId = ${benCol} AND p.is_active = 1
                     ) OR EXISTS (
                       SELECT 1 FROM ${D}.i_beneficiarydetails_rmnch r
                       WHERE r.BeneficiaryRegID = ${benCol} AND r.reproductiveStatusId = 1

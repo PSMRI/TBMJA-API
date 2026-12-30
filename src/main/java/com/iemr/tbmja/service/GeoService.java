@@ -81,7 +81,8 @@ public class GeoService {
         for (int i = 0; i < teams.size(); i++) params.put("stm" + i, teams.get(i));
         if (!F.from.isEmpty()) params.put("from", F.from);
         if (!F.to.isEmpty()) params.put("to", F.to);
-        List<Filters.CampWindow> camps = F.campWindows == null ? List.of() : F.campWindows;
+        // on db_reporting the camps are selected in SQL (Reporting.campMatch): no parameters per camp
+        List<Filters.CampWindow> camps = F.campWindows == null || !F.campStatusDay.isEmpty() ? List.of() : F.campWindows;
         for (int i = 0; i < camps.size(); i++) {
             params.put("cv" + i, camps.get(i).vanId());
             params.put("cvl" + i, camps.get(i).villageId());

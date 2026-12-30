@@ -49,7 +49,11 @@ import java.util.function.Supplier;
 public class CampService {
 
     public static final int DEFAULT_DAYS = 30;
-    /** Above this many matching camps the SQL gets too long; the caller must narrow the filter. */
+    /**
+     * Up to this many matching camps the queries get one parameter set per camp (fast: MySQL reads the camps' villages
+     * by index). Above it, on db_reporting, the queries select the matching camps in SQL instead (Filters.campStatusDay,
+     * Reporting.campMatch), whatever their number; on the live tables the caller must narrow the filter.
+     */
     static final int MAX_CAMP_WINDOWS = 800;
     private static final TypeReference<List<Map<String, Object>>> ROWS = new TypeReference<>() { };
     /** Visit date of a flow row: the visit, else registration, else row creation. */
@@ -110,10 +114,14 @@ public class CampService {
             return F;
         }
         F.campStatus = String.join(",", wanted.stream().map(Enum::name).toList());
+        F.campStatusDay = "";
+        F.campScope = null;
+        if (reporting.enabled()) return applyCampStatusReporting(F, wanted);
         List<Filters.CampWindow> windows = new ArrayList<>();
-        for (CampView v : campViews(F)) {
-            if (wanted.contains(v.status())) {
-                Camp c = v.camp();
+        CampRows rows = campRows(F, true);
+        LocalDate statusDay = statusDay(rows.asOf());
+        for (Camp c : rows.camps()) {
+            if (wanted.contains(CampStatus.derive(c.getEndDate(), statusDay))) {
                 windows.add(new Filters.CampWindow(c.getVanId(), c.getVillageId(), c.getStartDate().toString(),
                         c.getEndDate().toString()));
             }
@@ -121,6 +129,63 @@ public class CampService {
         if (windows.size() > MAX_CAMP_WINDOWS) throw new ApiError(400, "too-many-camps");
         F.campWindows = windows;
         return F;
+    }
+
+    /**
+     * {@link #applyCampFilters}' camp status on db_reporting. The matching camps are found and counted in SQL
+     * ({@link #matchingCampsSql}, at most {@link #MAX_CAMP_WINDOWS} + 1 rows), so no request loads every camp of its
+     * area: up to the limit they become windows (one parameter set each); above it the queries match the camps in
+     * SQL (Reporting.campMatch) and campWindows is left empty, with campStatusDay and campScope set.
+     */
+    private Filters applyCampStatusReporting(Filters F, Set<CampStatus> wanted) {
+        if (F.denyGeo) {
+            F.campWindows = new ArrayList<>();
+            return F;
+        }
+        Filters key = F.copy();
+        key.campWindows = null;
+        key.campStatus = "";
+        LocalDate statusDay = statusDay();
+        List<Map<String, Object>> rows = cache.filter("camps:match:" + F.campStatus + ":" + statusDay, key, ROWS,
+                () -> reporting.attempt("camps.match", () -> {
+                    Map<String, Object> params = GeoService.filterParams(key);
+                    return db.iemr(matchingCampsSql(key, wanted, statusDay, params), params);
+                }));
+        List<Filters.CampWindow> windows = new ArrayList<>();
+        for (Map<String, Object> r : rows == null ? List.<Map<String, Object>>of() : rows) {
+            windows.add(new Filters.CampWindow(Num.i(r.get("van")), intOrNull(r.get("village")),
+                    String.valueOf(r.get("firstDay")), String.valueOf(r.get("lastDay"))));
+        }
+        if (windows.size() > MAX_CAMP_WINDOWS) {
+            // too many for one parameter set each: the queries match them in SQL from tbmja_agg_camp_day
+            Filters scope = F.copy();
+            scope.campWindows = null;
+            F.campStatusDay = statusDay.toString();
+            F.campScope = scope;
+            windows = new ArrayList<>();
+        }
+        F.campWindows = windows;
+        return F;
+    }
+
+    /**
+     * The camps of F's area, user states, team and dates (as {@link #aggCampSql} lists them) whose status is wanted
+     * ({@link CampStatus#derive}: ONGOING when the last visit is on or after the status day), as windows, newest first;
+     * at most {@link #MAX_CAMP_WINDOWS} + 1 rows: one more than the limit says there are too many.
+     */
+    String matchingCampsSql(Filters F, Set<CampStatus> wanted, LocalDate statusDay, Map<String, Object> params) {
+        String having = "";
+        if (wanted.size() == 1) {
+            params.put("statusDay", statusDay.toString());
+            having = wanted.contains(CampStatus.ONGOING) ? "\nHAVING MAX(c.day) >= :statusDay" : "\nHAVING MAX(c.day) < :statusDay";
+        }
+        return "SELECT c.van_id van, c.village_id village,\n"
+                + "       DATE_FORMAT(MIN(c.day), '%Y-%m-%d') firstDay,\n"
+                + "       DATE_FORMAT(MAX(c.day), '%Y-%m-%d') lastDay\n"
+                + aggFromWhere(F, params) + "\n"
+                + "GROUP BY c.van_id, c.state_id, c.district_id, c.tu_id, c.facility_id, c.village_id" + having + "\n"
+                + "ORDER BY lastDay DESC, c.van_id, c.village_id\n"
+                + "LIMIT " + (MAX_CAMP_WINDOWS + 1);
     }
 
     /** The date range and camp status a response covers. */
@@ -311,6 +376,11 @@ public class CampService {
      * CoverageService for the active counts, so a card's active camps are exactly the camps listed here.
      */
     String aggFromWhere(Filters F, Map<String, Object> params) {
+        return aggFromWhere(F, params, reporting.table("tbmja_agg_camp_day"));
+    }
+
+    /** {@link #aggFromWhere} on {@code campTable} (db_reporting's tbmja_agg_camp_day), for Reporting.campMatch. */
+    public static String aggFromWhere(Filters F, Map<String, Object> params, String campTable) {
         List<String> where = new ArrayList<>();
         where.add("1 = 1");
         if (!F.village.isEmpty()) where.add("c.village_id = :village");
@@ -326,7 +396,7 @@ public class CampService {
             }
             where.add("c.state_id IN (" + String.join(",", ph) + ")");
         }
-        return "FROM " + reporting.table("tbmja_agg_camp_day") + " c\n"
+        return "FROM " + campTable + " c\n"
                 + "WHERE " + String.join("\n  AND ", where) + "\n"
                 + "  " + GeoService.teamSql("c.van_id", F) + "\n"
                 + "  " + GeoService.dateSql("c.day", F);

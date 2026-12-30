@@ -178,8 +178,15 @@ public class Reporting {
         if (place != null) parts.add(place);
         if (F.hasTeamLimit()) parts.add(ownerExists(m, GeoService.teamSql("o.van_id", F)));
         if (F.campWindows != null) {
-            parts.add(F.campWindows.isEmpty() ? "1 = 0" : ownerExists(m, GeoService.campSql("o.van_id", m + ".village_id",
-                    "o.created_date", F, visitDay("o.van_id", m + ".village_id", "o.created_date"))));
+            if (!F.campStatusDay.isEmpty()) {
+                // registered by a matching camp's van, in its village, on one of its visit days
+                parts.add(ownerExists(m, "AND " + campMatch(F, params, "o.van_id", m + ".village_id", "DATE(o.created_date)")));
+            } else if (F.campWindows.isEmpty()) {
+                parts.add("1 = 0");
+            } else {
+                parts.add(ownerExists(m, GeoService.campSql("o.van_id", m + ".village_id",
+                        "o.created_date", F, visitDay("o.van_id", m + ".village_id", "o.created_date"))));
+            }
         }
         return "AND " + String.join(" AND ", parts);
     }
@@ -252,7 +259,17 @@ public class Reporting {
         if (!t.built() || (F.campWindows != null && t.multiVan())) return null;
         String where = placeAndTeam(F, a, params);
         if (F.campWindows == null) return where + " AND " + a + ".camp_first = 1";
-        if (F.campWindows.isEmpty()) return "AND 1 = 0";
+        // campStatusDay: too many camps to list, matched in SQL (campWindows is then left empty)
+        if (F.campStatusDay.isEmpty() && F.campWindows.isEmpty()) return "AND 1 = 0";
+        if (!F.campStatusDay.isEmpty()) {
+            // the person's first day in a matching camp: a visit day of it, their previous camp day before its first
+            // in the period. Here everyone's camp days are on one van in their own village (else this returned null),
+            // so all of them are that camp's visit days: "before its first in the period" is "before from".
+            String match = campMatch(F, params, a + ".camp_van", a + ".village_id", a + ".camp_day");
+            Filters scope = F.campScope == null ? F : F.campScope;
+            String first = scope.from.isEmpty() ? a + ".camp_prev IS NULL" : "(" + a + ".camp_prev IS NULL OR " + a + ".camp_prev < :cw_from)";
+            return where + " AND " + match + " AND " + first;
+        }
         List<String> ors = new ArrayList<>();
         for (int i = 0; i < F.campWindows.size(); i++) {
             ors.add("(" + a + ".camp_van = :cv" + i + " AND " + a + ".village_id = :cvl" + i
@@ -260,6 +277,35 @@ public class Reporting {
                     + " AND (" + a + ".camp_prev IS NULL OR " + a + ".camp_prev < :cs" + i + "))");
         }
         return where + " AND (" + String.join("\n    OR ", ors) + ")";
+    }
+
+    /**
+     * True when van {@code van} visited village {@code village} on day {@code day} in a camp F's campStatus keeps,
+     * decided in SQL instead of one parameter set per camp. A camp is one van in one village with visits in the camp
+     * scope (area, user states, team, dates: F.campScope, as CampService lists camps from tbmja_agg_camp_day); its
+     * status is CampStatus.derive's: ONGOING when its last visit in the period is on or after F.campStatusDay, i.e. it
+     * has a visit in the period on or after that day, else CONDUCTED. Its first and last day are not needed: a visit
+     * day of the camp in the period is always between them.
+     */
+    String campMatch(Filters F, Map<String, Object> params, String van, String village, String day) {
+        Filters scope = F.campScope == null ? F : F.campScope;
+        // the camp scope's own parameters, renamed cw_*: they may differ from the query's (other dates or team)
+        Map<String, Object> own = GeoService.filterParams(scope);
+        String from = com.iemr.tbmja.service.CampService.aggFromWhere(scope, own, table("tbmja_agg_camp_day"));
+        for (Map.Entry<String, Object> e : own.entrySet()) {
+            from = from.replaceAll(":" + java.util.regex.Pattern.quote(e.getKey()) + "\\b", ":cw_" + e.getKey());
+            params.put("cw_" + e.getKey(), e.getValue());
+        }
+        String sql = "EXISTS (SELECT 1 " + from + "\n  AND c.van_id = " + van + " AND c.village_id = " + village
+                + " AND c.day = " + day + ")";
+        java.util.Set<com.iemr.tbmja.dto.CampStatus> wanted = com.iemr.tbmja.dto.CampStatus.parseList(F.campStatus);
+        if (wanted == null || wanted.size() != 1) return sql;
+        params.put("cwDay", F.campStatusDay);
+        String late = "EXISTS (SELECT 1 FROM " + table("tbmja_agg_camp_day") + " cl WHERE cl.van_id = " + van
+                + " AND cl.village_id = " + village + " AND cl.day >= :cwDay"
+                + (scope.from.isEmpty() ? "" : " AND cl.day >= :cw_from")
+                + (scope.to.isEmpty() ? "" : " AND cl.day < DATE_ADD(:cw_to, INTERVAL 1 DAY)") + ")";
+        return sql + (wanted.contains(com.iemr.tbmja.dto.CampStatus.ONGOING) ? " AND " : " AND NOT ") + late;
     }
 
     /** Whether the area tables are built, and whether anyone's camp days are on more than one van. */

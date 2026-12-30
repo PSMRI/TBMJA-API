@@ -316,7 +316,10 @@ final class ReportingEtlSql {
                 + "WHERE (Deleted = 0 OR Deleted IS NULL) AND BeneficiaryRegID IS NOT NULL\n"
                 + "  AND LOWER(IFNULL(VisitCategory,'')) LIKE '%stop%tb%'"));
         s.add(new Step("tbmja_stg_pregnant.register", "INSERT IGNORE INTO " + R + ".tbmja_stg_pregnant (ben_reg_id)\n"
-                + "SELECT DISTINCT p.ben_id FROM " + I + ".t_pregnant_woman_register p WHERE p.ben_id IS NOT NULL"));
+                // the register's ben_id is the AMRIT BeneficiaryID, not the BenRegId
+                + "SELECT DISTINCT rm.BenRegId FROM " + I + ".t_pregnant_woman_register p\n"
+                + "JOIN " + D + ".m_beneficiaryregidmapping rm ON rm.BeneficiaryID = p.ben_id\n"
+                + "WHERE p.is_active = 1"));
         s.add(new Step("tbmja_stg_pregnant.rmnch", "INSERT IGNORE INTO " + R + ".tbmja_stg_pregnant (ben_reg_id)\n"
                 + "SELECT DISTINCT r.BeneficiaryRegID FROM " + D + ".i_beneficiarydetails_rmnch r\n"
                 + "WHERE r.reproductiveStatusId = 1 AND r.BeneficiaryRegID IS NOT NULL"));
