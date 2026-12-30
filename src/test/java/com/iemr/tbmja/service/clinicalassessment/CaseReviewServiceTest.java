@@ -39,6 +39,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -46,6 +47,7 @@ import org.junit.jupiter.api.Test;
 import com.iemr.tbmja.dto.clinicalassessment.caselist.CaseCardRow;
 import com.iemr.tbmja.data.enums.AssessmentOutcome;
 import com.iemr.tbmja.data.enums.CaseStatus;
+import com.iemr.tbmja.data.enums.OutcomeSubCondition;
 import com.iemr.tbmja.data.iemr.ClinicalAssessment;
 import com.iemr.tbmja.data.iemr.ClinicalAssessmentCase;
 import com.iemr.tbmja.dto.clinicalassessment.AssessmentView;
@@ -107,6 +109,14 @@ class CaseReviewServiceTest {
 		draft.setIsDraft(true);
 		draft.setVisitNo(1);
 		draft.setCxrInterpretation("Upper lobe opacity");
+		draft.setCxrInterpretationCategories("[\"LUNG_OPACITIES\"]");
+		draft.setCxrInterpretationSubOptions("{\"LUNG_OPACITIES\":[\"NODULAR_OPACITY\"]}");
+		draft.setCxrOtherFindings("Old rib fracture");
+		draft.setAdviceNone(true);
+		draft.setSeverityGrade("Moderate");
+		draft.setAbnormalityLocationOtherSites("{\"LUNG_OPACITIES\":\"Spine\"}");
+		draft.setOutcomeSubConditions(Set.of(OutcomeSubCondition.EPTB_CNS));
+		draft.setOtherNonRespiratoryCondition("Thyroid nodule");
 		when(assessmentRepo.findFirstByCaseIDAndIsDraftTrueAndDeletedFalseOrderByAssessmentIDDesc(1L))
 				.thenReturn(Optional.of(draft));
 
@@ -116,6 +126,14 @@ class CaseReviewServiceTest {
 		assertFalse(r.getCard().getInReview().isMine());
 		assertEquals(LOCKED_AT.plusDays(1), r.getCard().getInReview().getLockedUntil());
 		assertEquals("Upper lobe opacity", r.getDraft().getCxrInterpretation());
+		assertEquals("[\"LUNG_OPACITIES\"]", r.getDraft().getCxrInterpretationCategories());
+		assertEquals("{\"LUNG_OPACITIES\":[\"NODULAR_OPACITY\"]}", r.getDraft().getCxrInterpretationSubOptions());
+		assertEquals("Old rib fracture", r.getDraft().getCxrOtherFindings());
+		assertTrue(r.getDraft().isAdviceNone());
+		assertEquals("Moderate", r.getDraft().getSeverityGrade());
+		assertEquals("{\"LUNG_OPACITIES\":\"Spine\"}", r.getDraft().getAbnormalityLocationOtherSites());
+		assertEquals(Set.of(OutcomeSubCondition.EPTB_CNS), r.getDraft().getOutcomeSubConditions());
+		assertEquals("Thyroid nodule", r.getDraft().getOtherNonRespiratoryCondition());
 		assertTrue(r.getDraft().isDraft());
 		assertNull(r.getDraft().getVisitNo(), "a draft has no visit number yet");
 		assertFalse(r.isDraftEditable());

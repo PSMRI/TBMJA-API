@@ -22,6 +22,7 @@
 package com.iemr.tbmja.repo.iemr;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.Timestamp;
@@ -34,6 +35,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+
+import com.iemr.tbmja.dto.clinicalassessment.LatestXrayOrder;
 
 /** Runs the repo's real SQL on H2 (MySQL mode). */
 class DiagnosticResultRepoTest {
@@ -65,12 +68,14 @@ class DiagnosticResultRepoTest {
 	}
 
 	private void order(long id, String externalOrderID, long beneficiaryID, String type) {
-		jdbc.update("INSERT INTO tb_diagnostic_order VALUES (?, ?, ?, ?, FALSE)", id, externalOrderID, beneficiaryID,
-				type);
+		jdbc.update("INSERT INTO tb_diagnostic_order (id, external_order_id, beneficiary_id, order_type, deleted) "
+				+ "VALUES (?, ?, ?, ?, FALSE)", id, externalOrderID, beneficiaryID, type);
 	}
 
 	private void result(long id, Long orderID, String externalOrderID, boolean deleted, String downSynced) {
-		jdbc.update("INSERT INTO tb_diagnostic_result VALUES (?, ?, ?, 'TB Presumptive', NULL, 'camp', ?, ?, ?, ?)",
+		jdbc.update("INSERT INTO tb_diagnostic_result (id, diagnostic_order_id, external_order_id, result_summary, "
+				+ "clinical_assessment_result, modified_by, created_date, last_mod_date, deleted, DownSynced) "
+				+ "VALUES (?, ?, ?, 'TB Presumptive', NULL, 'camp', ?, ?, ?, ?)",
 				id, orderID, externalOrderID, OLD, OLD, deleted, downSynced);
 	}
 
@@ -131,5 +136,114 @@ class DiagnosticResultRepoTest {
 
 		assertEquals("N", jdbc.queryForObject("SELECT DownSynced FROM tb_diagnostic_result WHERE id = 10",
 				String.class));
+	}
+
+	/** The extra columns the CXR Assessment reads and writes, and an auto-numbered result id. */
+	private void addCxrColumns() {
+		jdbc.execute("ALTER TABLE tb_diagnostic_order ADD COLUMN status VARCHAR(20)");
+		jdbc.execute("ALTER TABLE tb_diagnostic_order ADD COLUMN vanID INT");
+		jdbc.execute("ALTER TABLE tb_diagnostic_order ADD COLUMN parkingPlaceID INT");
+		jdbc.execute("ALTER TABLE tb_diagnostic_order ADD COLUMN created_date DATETIME");
+		jdbc.execute("ALTER TABLE tb_diagnostic_order ADD COLUMN modified_by VARCHAR(100)");
+		jdbc.execute("ALTER TABLE tb_diagnostic_order ADD COLUMN last_mod_date DATETIME");
+		jdbc.execute("ALTER TABLE tb_diagnostic_order ADD COLUMN DownSynced CHAR(1) NOT NULL DEFAULT 'N'");
+		jdbc.execute("ALTER TABLE tb_diagnostic_result ALTER COLUMN id BIGINT AUTO_INCREMENT");
+		jdbc.execute("ALTER TABLE tb_diagnostic_result ADD COLUMN result_type VARCHAR(20)");
+		jdbc.execute("ALTER TABLE tb_diagnostic_result ADD COLUMN beneficiary_id BIGINT");
+		jdbc.execute("ALTER TABLE tb_diagnostic_result ADD COLUMN provider_status VARCHAR(20)");
+		jdbc.execute("ALTER TABLE tb_diagnostic_result ADD COLUMN tb_presence BOOLEAN");
+		jdbc.execute("ALTER TABLE tb_diagnostic_result ADD COLUMN tb_confidence DOUBLE");
+		jdbc.execute("ALTER TABLE tb_diagnostic_result ADD COLUMN created_by VARCHAR(100)");
+		jdbc.execute("ALTER TABLE tb_diagnostic_result ADD COLUMN vanID INT");
+		jdbc.execute("ALTER TABLE tb_diagnostic_result ADD COLUMN parkingPlaceID INT");
+		jdbc.execute("ALTER TABLE tb_diagnostic_result ADD COLUMN vanSerialNo BIGINT");
+		jdbc.execute("ALTER TABLE tb_diagnostic_result ADD COLUMN synced_date DATETIME");
+	}
+
+	private void xrayOrder(long id, String externalOrderID, String status, String created, String downSynced) {
+		jdbc.update("INSERT INTO tb_diagnostic_order (id, external_order_id, beneficiary_id, order_type, deleted, "
+				+ "status, vanID, parkingPlaceID, created_date, DownSynced) VALUES (?, ?, ?, 'XRAY_CHEST', FALSE, ?, "
+				+ "409, 12, ?, ?)", id, externalOrderID, AMRIT_ID, status, Timestamp.valueOf(created), downSynced);
+	}
+
+	@Test
+	void findsTheLatestXrayOrderWithItsResult() {
+		addCxrColumns();
+		xrayOrder(1L, "X-OLD", "COMPLETED", "2026-11-01 10:00:00", "P");
+		xrayOrder(2L, "X-NEW", "MANUAL_ENTRY", "2026-11-20 10:00:00", "P");
+		result(10L, 1L, "X-OLD", false, "P");
+
+		LatestXrayOrder latest = repo.findLatestXrayOrder(AMRIT_ID).orElseThrow();
+		assertEquals(2L, latest.getOrderID());
+		assertEquals("X-NEW", latest.getExternalOrderID());
+		assertEquals("MANUAL_ENTRY", latest.getStatus());
+		assertEquals(409, latest.getVanID());
+		assertEquals(12, latest.getParkingPlaceID());
+		assertNull(latest.getResultID(), "the newest order has no result row yet");
+
+		result(11L, 2L, "X-NEW", false, "N");
+		assertEquals(11L, repo.findLatestXrayOrder(AMRIT_ID).orElseThrow().getResultID());
+		assertTrue(repo.findLatestXrayOrder(1L).isEmpty());
+	}
+
+	@Test
+	void overwritesTheResultAndSendsItToTheCampAgain() {
+		addCxrColumns();
+		order(1L, "X-1", AMRIT_ID, "XRAY_CHEST");
+		result(10L, 1L, "X-1", false, "P");
+		jdbc.update("UPDATE tb_diagnostic_result SET tb_presence = FALSE, tb_confidence = 0.42 WHERE id = 10");
+
+		assertEquals(1, repo.overwriteXrayResult(10L, "Normal", false, "NORMAL", "chetan03"));
+
+		Map<String, Object> row = jdbc.queryForMap("SELECT * FROM tb_diagnostic_result WHERE id = 10");
+		assertEquals("Normal", row.get("RESULT_SUMMARY"));
+		assertEquals(false, row.get("TB_PRESENCE"));
+		assertNull(row.get("TB_CONFIDENCE"));
+		assertEquals("NORMAL", row.get("CLINICAL_ASSESSMENT_RESULT"));
+		assertEquals("chetan03", row.get("MODIFIED_BY"));
+		assertEquals("U", row.get("DOWNSYNCED"));
+		assertEquals(OLD, row.get("CREATED_DATE"));
+	}
+
+	@Test
+	void createsTheMissingResultForTheOrdersCampWithoutAVanSerialNo() {
+		addCxrColumns();
+		xrayOrder(2L, "X-NEW", "MANUAL_ENTRY", "2026-11-20 10:00:00", "P");
+		LatestXrayOrder order = repo.findLatestXrayOrder(AMRIT_ID).orElseThrow();
+
+		assertEquals(1, repo.insertXrayResult(order, AMRIT_ID, "TB Presumptive", true, "SUGGESTIVE_OF_TB", "chetan03"));
+
+		Map<String, Object> row = jdbc.queryForMap("SELECT * FROM tb_diagnostic_result");
+		assertEquals(2L, row.get("DIAGNOSTIC_ORDER_ID"));
+		assertEquals("X-NEW", row.get("EXTERNAL_ORDER_ID"));
+		assertEquals("XRAY_CHEST", row.get("RESULT_TYPE"));
+		assertEquals(AMRIT_ID, row.get("BENEFICIARY_ID"));
+		assertEquals("COMPLETED", row.get("PROVIDER_STATUS"));
+		assertEquals("TB Presumptive", row.get("RESULT_SUMMARY"));
+		assertEquals(true, row.get("TB_PRESENCE"));
+		assertEquals("SUGGESTIVE_OF_TB", row.get("CLINICAL_ASSESSMENT_RESULT"));
+		assertEquals("chetan03", row.get("CREATED_BY"));
+		assertEquals(409, row.get("VANID"));
+		assertEquals(12, row.get("PARKINGPLACEID"));
+		assertNull(row.get("VANSERIALNO"), "set by the camp's acknowledgement, never on central");
+		assertNull(row.get("SYNCED_DATE"));
+		assertEquals("N", row.get("DOWNSYNCED"));
+		assertTrue(repo.findLatestXrayOrder(AMRIT_ID).orElseThrow().getResultID() != null);
+	}
+
+	@Test
+	void completesTheOrderOnceAndSendsItToTheCamp() {
+		addCxrColumns();
+		xrayOrder(2L, "X-NEW", "MANUAL_ENTRY", "2026-11-20 10:00:00", "P");
+		xrayOrder(3L, "X-DONE", "COMPLETED", "2026-11-21 10:00:00", "P");
+
+		assertEquals(1, repo.completeXrayOrder(2L, "chetan03"));
+		assertEquals(0, repo.completeXrayOrder(3L, "chetan03"), "an order already completed is left alone");
+
+		Map<String, Object> row = jdbc.queryForMap("SELECT * FROM tb_diagnostic_order WHERE id = 2");
+		assertEquals("COMPLETED", row.get("STATUS"));
+		assertEquals("chetan03", row.get("MODIFIED_BY"));
+		assertEquals("U", row.get("DOWNSYNCED"));
+		assertEquals("P", jdbc.queryForObject("SELECT DownSynced FROM tb_diagnostic_order WHERE id = 3", String.class));
 	}
 }

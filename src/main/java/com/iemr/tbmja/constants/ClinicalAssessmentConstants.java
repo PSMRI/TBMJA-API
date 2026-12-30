@@ -84,6 +84,12 @@ public final class ClinicalAssessmentConstants {
 	/** tb_diagnostic_order.status values that still wait for a result. */
 	public static final Set<String> OPEN_ORDER_STATUSES = Set.of("PENDING", "IN_PROGRESS", "MANUAL_ENTRY");
 
+	/** Provider of an order done on a government machine (FLW-API); older such orders have no provider. */
+	public static final String GOVERNMENT_PROVIDER = "GOVERNMENT";
+
+	/** Status of a government-machine order waiting for its result to be typed in. */
+	public static final String MANUAL_ENTRY_STATUS = "MANUAL_ENTRY";
+
 	/** Key-population answers that mean "no risk factor" (lower case, letters and digits only). */
 	public static final Set<String> NO_KEY_POPULATION_ANSWERS = Set.of("", "none", "no", "na", "nil",
 			"noneoftheabove", "notapplicable");

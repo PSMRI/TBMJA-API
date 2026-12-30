@@ -32,7 +32,10 @@ import static com.iemr.tbmja.constants.ClinicalAssessmentConstants.MAX_ERROR_LEN
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -104,7 +107,7 @@ public class CaseListingJob {
 			LocalDateTime watermark = state.getWatermark();
 			boolean fullRun = watermark == null || watermark.isBefore(now.minusDays(CHANGE_LOG_DAYS));
 			List<Long> changed = fullRun ? evidenceRepo.findAllBeneficiaries()
-					: evidenceRepo.findChangedBeneficiaries(watermark.minusMinutes(overlapMinutes), now);
+					: changedOrAwaitingResult(watermark.minusMinutes(overlapMinutes), now);
 			logger.info("Listing job: {} beneficiaries to check ({})", changed.size(),
 					fullRun ? "full run" : "changed since " + watermark);
 			processInBatches(changed, now, counts);
@@ -127,6 +130,21 @@ public class CaseListingJob {
 		stateRepo.save(state);
 		logger.info("Listing job done: {} listed, {} updated, {} withdrawn, {} failed", counts.listed(),
 				counts.updated(), counts.withdrawn(), counts.failed());
+	}
+
+	/**
+	 * The nightly run's beneficiaries: those changed since {@code since}, plus those with a government-machine test
+	 * waiting for its result whose documents came later than the order (a document does not reach the change log).
+	 * Each beneficiary once.
+	 */
+	private List<Long> changedOrAwaitingResult(LocalDateTime since, LocalDateTime now) {
+		Set<Long> beneficiaries = new LinkedHashSet<>(evidenceRepo.findChangedBeneficiaries(since, now));
+		List<Long> awaitingResult = evidenceRepo.findGovtTestsAwaitingResult();
+		int before = beneficiaries.size();
+		beneficiaries.addAll(awaitingResult);
+		logger.info("Listing job: {} government test(s) awaiting result found, {} not already in the changed list",
+				awaitingResult.size(), beneficiaries.size() - before);
+		return new ArrayList<>(beneficiaries);
 	}
 
 	/**

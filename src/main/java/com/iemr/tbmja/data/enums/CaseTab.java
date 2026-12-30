@@ -21,7 +21,7 @@
  */
 package com.iemr.tbmja.data.enums;
 
-/** Tab of the doctor's case list. */
+/** Tab of the doctor's case list. REFER_HC: cases the doctor referred to a higher centre. */
 public enum CaseTab {
-	PENDING, COMPLETED
+	PENDING, COMPLETED, REFER_HC
 }

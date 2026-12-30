@@ -22,6 +22,7 @@
 package com.iemr.tbmja.controller.clinicalassessment;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
@@ -122,7 +123,7 @@ class ClinicalAssessmentControllerTest {
 
 	@Test
 	void countsForOneCamp() throws Exception {
-		when(caseListService.counts(2539, 409, null)).thenReturn(new CaseCountsResponse(49, 41, 38, 3, 2, 1, 8));
+		when(caseListService.counts(2539, 409, null)).thenReturn(new CaseCountsResponse(49, 41, 38, 3, 2, 1, 8, 0));
 
 		mockMvc.perform(get("/clinicalAssessment/counts").param("vanID", "409")
 				.requestAttr(JwtUserIdValidationFilter.USER_ID_ATTRIBUTE, 2539))
@@ -133,7 +134,7 @@ class ClinicalAssessmentControllerTest {
 
 	@Test
 	void countsForTheAiInvalidTab() throws Exception {
-		when(caseListService.counts(2539, null, true)).thenReturn(new CaseCountsResponse(5, 4, 4, 0, 0, 0, 1));
+		when(caseListService.counts(2539, null, true)).thenReturn(new CaseCountsResponse(5, 4, 4, 0, 0, 0, 1, 0));
 
 		mockMvc.perform(get("/clinicalAssessment/counts").param("aiInvalidCxr", "true")
 				.requestAttr(JwtUserIdValidationFilter.USER_ID_ATTRIBUTE, 2539))
@@ -177,7 +178,7 @@ class ClinicalAssessmentControllerTest {
 				.content("{\"size\":500}").requestAttr(JwtUserIdValidationFilter.USER_ID_ATTRIBUTE, 2539))
 				.andExpect(status().isBadRequest()).andExpect(jsonPath("$.status").value(400))
 				.andExpect(jsonPath("$.message").value(
-						"size must be between 1 and 100. tab is required (PENDING or COMPLETED)."));
+						"size must be between 1 and 100. tab is required (PENDING, COMPLETED or REFER_HC)."));
 		verify(caseListService, never()).list(any(), any(), any());
 	}
 
@@ -289,12 +290,52 @@ class ClinicalAssessmentControllerTest {
 				.content("{}").requestAttr(JwtUserIdValidationFilter.USER_ID_ATTRIBUTE, 2539))
 				.andExpect(status().isBadRequest()).andExpect(jsonPath("$.message").value("visitCode is required."));
 		verify(assessmentService, never()).saveDraft(any(), any(), any(), any());
-		verify(assessmentService, never()).submit(any(), any(), any(), any());
+		verify(assessmentService, never()).submit(any(), any(), any(), anyBoolean(), any());
+	}
+
+	@Test
+	void unknownSubConditionOrTooLongOtherNonRespiratoryIs400() throws Exception {
+		mockMvc.perform(post("/clinicalAssessment/case/7/assessment/submit").contentType(MediaType.APPLICATION_JSON)
+				.content("{\"visitCode\":1,\"outcome\":\"EPTB\",\"outcomeSubConditions\":[\"EPTB_LIVER\"]}")
+				.requestAttr(JwtUserIdValidationFilter.USER_ID_ATTRIBUTE, 2539))
+				.andExpect(status().isBadRequest()).andExpect(jsonPath("$.message").value("Invalid request body."));
+		mockMvc.perform(post("/clinicalAssessment/case/7/assessment/draft").contentType(MediaType.APPLICATION_JSON)
+				.content("{\"visitCode\":1,\"otherNonRespiratoryCondition\":\"" + "x".repeat(1001) + "\"}")
+				.requestAttr(JwtUserIdValidationFilter.USER_ID_ATTRIBUTE, 2539))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.message").value("Other non-respiratory condition can be at most 1000 characters."));
+		verify(assessmentService, never()).saveDraft(any(), any(), any(), any());
+		verify(assessmentService, never()).submit(any(), any(), any(), anyBoolean(), any());
+	}
+
+	@Test
+	void tooLongOtherSitesTextIs400() throws Exception {
+		mockMvc.perform(post("/clinicalAssessment/case/7/assessment/draft").contentType(MediaType.APPLICATION_JSON)
+				.content("{\"visitCode\":1,\"abnormalityLocationOtherSites\":\"" + "x".repeat(6001) + "\"}")
+				.requestAttr(JwtUserIdValidationFilter.USER_ID_ATTRIBUTE, 2539))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.message").value("abnormalityLocationOtherSites can be at most 6000 characters."));
+		verify(assessmentService, never()).saveDraft(any(), any(), any(), any());
+	}
+
+	@Test
+	void cxrCodesAsAnArrayOrTooLongOtherFindingsIs400() throws Exception {
+		mockMvc.perform(post("/clinicalAssessment/case/7/assessment/submit").contentType(MediaType.APPLICATION_JSON)
+				.content("{\"visitCode\":1,\"cxrInterpretationCategories\":[\"LUNG_OPACITIES\"]}")
+				.requestAttr(JwtUserIdValidationFilter.USER_ID_ATTRIBUTE, 2539))
+				.andExpect(status().isBadRequest()).andExpect(jsonPath("$.message").value("Invalid request body."));
+		mockMvc.perform(post("/clinicalAssessment/case/7/assessment/draft").contentType(MediaType.APPLICATION_JSON)
+				.content("{\"visitCode\":1,\"cxrOtherFindings\":\"" + "x".repeat(1001) + "\"}")
+				.requestAttr(JwtUserIdValidationFilter.USER_ID_ATTRIBUTE, 2539))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.message").value("Other findings can be at most 1000 characters."));
+		verify(assessmentService, never()).saveDraft(any(), any(), any(), any());
+		verify(assessmentService, never()).submit(any(), any(), any(), anyBoolean(), any());
 	}
 
 	@Test
 	void submitReturnsNewStatusAndRetests() throws Exception {
-		when(assessmentService.submit(eq(2539), eq(7L), any(), any())).thenReturn(
+		when(assessmentService.submit(eq(2539), eq(7L), any(), eq(false), any())).thenReturn(
 				new SubmitResponse(7L, 55L, 1, 9050471001L, null, CaseStatus.PENDING_RE_REVIEW, List.of(RetestTestType.XRAY, RetestTestType.NAAT)));
 
 		mockMvc.perform(post("/clinicalAssessment/case/7/assessment/submit").contentType(MediaType.APPLICATION_JSON)
@@ -308,8 +349,20 @@ class ClinicalAssessmentControllerTest {
 	}
 
 	@Test
+	void submitPassesFromCxrAssessment() throws Exception {
+		when(assessmentService.submit(eq(2539), eq(7L), any(), eq(true), any())).thenReturn(
+				new SubmitResponse(7L, 55L, 1, 9050471001L, "XRAY-ORDER-1", CaseStatus.COMPLETED, List.of()));
+
+		mockMvc.perform(post("/clinicalAssessment/case/7/assessment/submit").param("fromCXRAssessment", "true")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"visitCode\":9050471001,\"xrayExternalOrderID\":\"XRAY-ORDER-1\",\"outcome\":\"NORMAL\"}")
+				.requestAttr(JwtUserIdValidationFilter.USER_ID_ATTRIBUTE, 2539))
+				.andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("COMPLETED"));
+	}
+
+	@Test
 	void submitRuleBrokenIs400AndUnknownAdviceIs400() throws Exception {
-		when(assessmentService.submit(eq(2539), eq(7L), any(), any()))
+		when(assessmentService.submit(eq(2539), eq(7L), any(), eq(false), any()))
 				.thenThrow(new BadRequestException("Assessment outcome is required."));
 
 		mockMvc.perform(post("/clinicalAssessment/case/7/assessment/submit").contentType(MediaType.APPLICATION_JSON)

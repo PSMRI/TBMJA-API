@@ -123,7 +123,7 @@ public class CaseListRepo {
 	/**
 	 * Counts per tab for the camps. A case in review counts in the type it had before Review.
 	 *
-	 * @param aiInvalidCxr true: only AI-invalid cases (reason D); false: only cases of rules A, B, C; null: all
+	 * @param aiInvalidCxr true: only cases of reason D; false: only cases of rules A, B, C; null: all
 	 */
 	public CaseCountsRow countCases(Collection<Integer> camps, Boolean aiInvalidCxr) {
 		return jdbc.queryForObject("""
@@ -136,12 +136,13 @@ public class CaseListRepo {
 				      OR (c.Status = 'IN_REVIEW' AND c.StatusBeforeReview = 'PENDING_RE_REVIEW'))
 				      AND c.NewEvidenceAt IS NOT NULL), 0) AS re_review_new_evidence,
 				  COALESCE(SUM(c.Status = 'IN_REVIEW'), 0) AS in_review,
-				  COALESCE(SUM(c.Status = 'COMPLETED'), 0) AS completed
+				  COALESCE(SUM(c.Status = 'COMPLETED'), 0) AS completed,
+				  COALESCE(SUM(c.Status = 'REFER_HC'), 0) AS refer_hc
 				  FROM t_clinical_assessment_case c
 				 WHERE c.VanID IN (:camps) AND c.Deleted = false
 				""" + aiInvalidCondition(aiInvalidCxr), Map.of("camps", camps), (rs, i) -> new CaseCountsRow(rs.getLong("pending_initial"),
 				rs.getLong("pending_re_review"), rs.getLong("re_review_new_evidence"), rs.getLong("in_review"),
-				rs.getLong("completed")));
+				rs.getLong("completed"), rs.getLong("refer_hc")));
 	}
 
 	/** The card of one case (any status), or empty when it does not exist or is deleted. */
@@ -212,8 +213,8 @@ public class CaseListRepo {
 	}
 
 	/**
-	 * Camps, then the tab (and type), then the AI-invalid filter, then the search. A case in review shows in Pending under the type it had
-	 * before Review.
+	 * Camps, then the tab (and type), then the reason D filter, then the search. A case in review shows in Pending
+	 * under the type it had before Review.
 	 */
 	private static String where(CaseListFilter filter, MapSqlParameterSource params) {
 		params.addValue("camps", filter.getCamps());
@@ -221,6 +222,8 @@ public class CaseListRepo {
 
 		if (filter.getTab() == CaseTab.COMPLETED) {
 			where.append(" AND c.Status = 'COMPLETED'");
+		} else if (filter.getTab() == CaseTab.REFER_HC) {
+			where.append(" AND c.Status = 'REFER_HC'");
 		} else if (filter.getType() == CaseType.INITIAL) {
 			where.append(" AND (c.Status = 'PENDING_INITIAL'"
 					+ " OR (c.Status = 'IN_REVIEW' AND c.StatusBeforeReview = 'PENDING_INITIAL'))");
@@ -248,8 +251,8 @@ public class CaseListRepo {
 	}
 
 	/**
-	 * The AI-invalid tab (reason D), or the tab of the other rules (A, B, C); empty for all cases. A child whose
-	 * X-ray AI result is invalid has both, so is in both tabs. Used by the counts and the list alike.
+	 * The tab of reason D (government-machine test awaiting its result), or the tab of the other rules (A, B, C);
+	 * empty for all cases. A child with reason D has both, so is in both tabs. Used by the counts and the list alike.
 	 */
 	private static String aiInvalidCondition(Boolean aiInvalidCxr) {
 		if (Boolean.TRUE.equals(aiInvalidCxr)) {

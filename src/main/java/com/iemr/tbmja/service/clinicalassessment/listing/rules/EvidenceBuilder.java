@@ -21,7 +21,9 @@
  */
 package com.iemr.tbmja.service.clinicalassessment.listing.rules;
 
+import static com.iemr.tbmja.constants.ClinicalAssessmentConstants.GOVERNMENT_PROVIDER;
 import static com.iemr.tbmja.constants.ClinicalAssessmentConstants.HIV_POSITIVE_ANSWERS;
+import static com.iemr.tbmja.constants.ClinicalAssessmentConstants.MANUAL_ENTRY_STATUS;
 import static com.iemr.tbmja.constants.ClinicalAssessmentConstants.NAAT_ORDER_TYPES;
 import static com.iemr.tbmja.constants.ClinicalAssessmentConstants.NO_KEY_POPULATION_ANSWERS;
 import static com.iemr.tbmja.constants.ClinicalAssessmentConstants.OPEN_ORDER_STATUSES;
@@ -56,8 +58,7 @@ import com.iemr.tbmja.dto.clinicalassessment.listing.Reading;
  * <li>Device tests: each order gives its result, or PENDING while the order is open.</li>
  * <li>For each test the newer of the app and the device wins; on the same time a result beats PENDING and
  * the device beats the app.</li>
- * <li>An X-ray the AI could not read (INVALID) is not hidden by a newer PENDING (FLW-API's automatic new order,
- * or an app row that only says "referred"); only a newer result or NOT_DONE replaces it.</li>
+ * <li>A government-machine test waiting for its result with documents is flagged for listing rule D.</li>
  * <li>Symptoms and risk factors come from the latest screening.</li>
  * <li>The camp is the camp of the newest record used.</li>
  * </ul>
@@ -85,7 +86,6 @@ public final class EvidenceBuilder {
 
 		// For each test, take the newer of what the app says and what the devices say.
 		Reading<XrayState> xray = newer(latestAppXray(appTests), latestDeviceXray(deviceTests));
-		xray = keepInvalidXray(xray, appTests, deviceTests);
 		Reading<NaatState> naat = newer(latestAppNaat(appTests), latestDeviceNaat(deviceTests));
 
 		// The newest record of all (X-ray, NAAT or screening) decides the camp and the evidence time.
@@ -98,6 +98,7 @@ public final class EvidenceBuilder {
 		Integer campID = newestRecord == null ? null : newestRecord.getVanID();
 		Evidence evidence = new Evidence(xrayState, naatState, symptomatic, riskFactor, dateOfBirth, campID);
 		evidence.setPregnant(latestScreening != null && pregnant(latestScreening));
+		evidence.setGovtTestAwaitingResult(hasGovtTestAwaitingResult(deviceTests));
 
 		Long latestScreeningID = latestScreening == null ? null : latestScreening.getId();
 		Long latestAppTestID = latestAppTest == null ? null : latestAppTest.getId();
@@ -165,21 +166,23 @@ public final class EvidenceBuilder {
 	}
 
 	/**
-	 * When the newest X-ray reading is PENDING but the X-ray before it was INVALID, the INVALID one is kept, so the
-	 * doctor sees the person while the new X-ray is awaited. Otherwise {@code newest} is returned as it is.
+	 * Listing rule D: an X-ray or NAAT order done on a government machine (provider GOVERNMENT, empty or none) that
+	 * is still waiting for its result to be typed in (status MANUAL_ENTRY, no result summary) and already has at
+	 * least one document for the doctor to read.
 	 */
-	static Reading<XrayState> keepInvalidXray(Reading<XrayState> newest, List<AppTestRecord> appTests,
-			List<DeviceTestRecord> deviceTests) {
-		boolean newestIsPending = newest != null && newest.getState() == XrayState.PENDING;
-		if (!newestIsPending) {
-			return newest;
+	static boolean hasGovtTestAwaitingResult(List<DeviceTestRecord> deviceTests) {
+		for (DeviceTestRecord order : deviceTests) {
+			boolean testOrder = XRAY_ORDER_TYPE.equals(order.getOrderType())
+					|| NAAT_ORDER_TYPES.contains(order.getOrderType());
+			boolean government = trim(order.getProviderCode()).isEmpty()
+					|| GOVERNMENT_PROVIDER.equalsIgnoreCase(trim(order.getProviderCode()));
+			boolean manualEntry = MANUAL_ENTRY_STATUS.equalsIgnoreCase(trim(order.getStatus()));
+			boolean noResult = trim(order.getResultSummary()).isEmpty();
+			if (testOrder && government && manualEntry && noResult && order.isHasDocument()) {
+				return true;
+			}
 		}
-		Reading<XrayState> lastFinished = newer(latestFinishedAppXray(appTests), latestFinishedDeviceXray(deviceTests));
-		boolean lastFinishedIsInvalid = lastFinished != null && lastFinished.getState() == XrayState.INVALID;
-		if (lastFinishedIsInvalid) {
-			return lastFinished;
-		}
-		return newest;
+		return false;
 	}
 
 	/** Symptomatic when any symptom is ticked, or the screening answered "Yes" to symptomatic. */
@@ -261,17 +264,6 @@ public final class EvidenceBuilder {
 		return null;
 	}
 
-	/** The X-ray state of the latest app row that says anything about the X-ray other than PENDING. */
-	private static Reading<XrayState> latestFinishedAppXray(List<AppTestRecord> rowsLatestFirst) {
-		for (AppTestRecord row : rowsLatestFirst) {
-			XrayState state = appXray(row);
-			if (state != null && state != XrayState.PENDING) {
-				return new Reading<>(state, row.getRecordedAt(), row.getVanID(), false, isResult(state));
-			}
-		}
-		return null;
-	}
-
 	/** The NAAT state of the latest app row that says anything about the NAAT. */
 	private static Reading<NaatState> latestAppNaat(List<AppTestRecord> rowsLatestFirst) {
 		for (AppTestRecord row : rowsLatestFirst) {
@@ -292,22 +284,6 @@ public final class EvidenceBuilder {
 			}
 			XrayState result = order.isHasResult() ? ResultValues.xray(order.getResultSummary()).orElse(null) : null;
 			newest = newer(newest, deviceReading(order, result, XrayState.PENDING));
-		}
-		return newest;
-	}
-
-	/** The newest reading of the X-ray device orders that have a result (INVALID included, PENDING left out). */
-	private static Reading<XrayState> latestFinishedDeviceXray(List<DeviceTestRecord> orders) {
-		Reading<XrayState> newest = null;
-		for (DeviceTestRecord order : orders) {
-			if (!XRAY_ORDER_TYPE.equals(order.getOrderType()) || !order.isHasResult()) {
-				continue;
-			}
-			XrayState result = ResultValues.xray(order.getResultSummary()).orElse(null);
-			if (result != null) {
-				newest = newer(newest, new Reading<>(result, resultTime(order), order.getVanID(), true,
-						isResult(result)));
-			}
 		}
 		return newest;
 	}
